@@ -9,6 +9,7 @@ import { matchesFilter, MAX_QUERY_TOKENS, queryTokens, type NodeFilter } from ".
 import { analyzeQuery, inWindows, keywordsOf, type QueryCues } from "./query-cues.js";
 import { rerankTexts, type Reranker } from "./reranker.js";
 import { STATE, STATE_TAG } from "./state.js";
+import { FlyHashIndex, FLY_HASH_MIN_DIMENSIONS, FLY_HASH_MIN_ROWS } from "./retrieval/fly-hash.js";
 
 /**
  * Hybrid recall: keyword relevance (FTS/BM25) fused with vector similarity.
@@ -86,8 +87,10 @@ export interface RecallOptions extends Omit<NodeFilter, "validAt"> {
 }
 
 export interface HybridRetrieverOptions {
-  /** How long the vector matrix is held between recalls (default 60 s). */
+  /** How long the vector snapshot and its index are held between recalls (default 60 s). */
   cacheTtlMs?: number;
+  /** Approximate vector recall on large stores with exact cosine reranking. Defaults to "exact". */
+  vectorSearch?: "exact" | "flyhash";
   now?: () => number;
   /**
    * A cross-encoder that reorders the fused candidates (see `reranker.ts`).
@@ -129,6 +132,11 @@ function compareValidFrom(a: MemoryNode, b: MemoryNode): number {
   return (Number.isFinite(x) && Number.isFinite(y) ? y - x : 0) || compareRecency(a, b);
 }
 
+interface VectorSnapshot {
+  rows: EmbeddingVector[];
+  flyHash?: { version: string; dimensions: number; index: FlyHashIndex | undefined };
+}
+
 export class HybridRetriever {
   /**
    * The vector matrix, held for a moment. Every recall used to JSON-parse
@@ -138,7 +146,7 @@ export class HybridRetriever {
    * embeddings is seen within the TTL, and this retriever's own writes
    * clear it at once.
    */
-  private vectorCache: { model: string; at: number; rows: EmbeddingVector[] } | null = null;
+  private vectorCache: { model: string; at: number; snapshot: Promise<VectorSnapshot> } | null = null;
 
   constructor(
     private readonly store: MemoryStore,
@@ -149,18 +157,24 @@ export class HybridRetriever {
     if (depth !== undefined && (!Number.isInteger(depth) || depth < 1)) throw new Error(`HybridRetriever: rerankDepth must be an integer >= 1 (got ${depth})`);
   }
 
-  private async embeddingsFor(model: string): Promise<EmbeddingVector[]> {
+  private async embeddingsFor(model: string): Promise<VectorSnapshot> {
     const now = (this.opts.now ?? Date.now)();
     const ttl = this.opts.cacheTtlMs ?? 60_000;
     const c = this.vectorCache;
-    if (c && c.model === model && now - c.at < ttl) return c.rows;
+    if (c && c.model === model && now - c.at < ttl) return c.snapshot;
     // Views when the store offers them (0.8.3): building an array per vector
     // was most of a cold lookup; the numbers, and so the results, are the same.
-    const rows: EmbeddingVector[] = this.store.listEmbeddingVectors
-      ? await this.store.listEmbeddingVectors(model)
-      : await this.store.listEmbeddings(model);
-    this.vectorCache = { model, at: now, rows };
-    return rows;
+    const rows = this.store.listEmbeddingVectors
+      ? this.store.listEmbeddingVectors(model)
+      : this.store.listEmbeddings(model);
+    const entry = { model, at: now, snapshot: rows.then((rows) => ({ rows })) };
+    this.vectorCache = entry;
+    try {
+      return await entry.snapshot;
+    } catch (error) {
+      if (this.vectorCache === entry) this.vectorCache = null;
+      throw error;
+    }
   }
 
   async recall(query: string, options: RecallOptions = {}): Promise<MemoryNode[]> {
@@ -199,7 +213,7 @@ export class HybridRetriever {
     if (!cues) {
       // Keyword list — BM25-ordered by the store.
       addList(await this.store.searchNodes({ ...filter, query: ownKeywords, limit: basePool }));
-      // Vector list — full scan of the embedder's model space (local scale).
+      // Vector list — exact cosine order over the selected vectors.
       addList((await this.vectorCandidates(query, filter, basePool)).map((v) => v.node));
     } else {
       // The same two lists for every query `expand` reads out of this one.
@@ -291,7 +305,7 @@ export class HybridRetriever {
   async findDuplicate(text: string): Promise<MemoryNode | undefined> {
     if (!this.embedder) return undefined;
     const validAt = new Date().toISOString();
-    const candidates = await this.vectorCandidates(text, { validAt });
+    const candidates = await this.vectorCandidates(text, { validAt }, CANDIDATE_POOL, false);
     const top = candidates[0];
     return top !== undefined && top.similarity >= DUPLICATE_THRESHOLD ? top.node : undefined;
   }
@@ -310,6 +324,8 @@ export class HybridRetriever {
       metric: "cosine",
       vector,
     });
+    // A recall may have loaded the old snapshot while the embedding was in flight.
+    this.vectorCache = null;
   }
 
   /** Strengthen a node a duplicate observation just confirmed. */
@@ -324,20 +340,22 @@ export class HybridRetriever {
     query: string,
     filter: NodeFilter,
     pool = CANDIDATE_POOL,
+    approximate = true,
   ): Promise<{ node: MemoryNode; similarity: number }[]> {
     if (!this.embedder) return [];
     const [queryVector] = await this.embedder.embed([query]);
     if (!queryVector) return [];
-    return this.vectorCandidatesFor(queryVector, filter, pool);
+    return this.vectorCandidatesFor(queryVector, filter, pool, approximate);
   }
 
   private async vectorCandidatesFor(
     queryVector: number[],
     filter: NodeFilter,
     pool: number,
+    approximate = true,
   ): Promise<{ node: MemoryNode; similarity: number }[]> {
     if (!this.embedder) return [];
-    const embeddings = await this.embeddingsFor(this.embedder.model);
+    const snapshot = await this.embeddingsFor(this.embedder.model);
 
     // A vector from another version of this model is from another SPACE: its
     // cosine against this query means nothing, even when the dimensions match.
@@ -348,8 +366,32 @@ export class HybridRetriever {
     // both; backfill replaces them.
     const version = this.embedder.modelVersion;
     const dimensions = this.embedder.dimensions;
+    const eligible = (e: EmbeddingVector) => e.modelVersion === version && e.dimensions === dimensions && e.vector.length === queryVector.length;
+    if (approximate && this.opts.vectorSearch === "flyhash" && snapshot.rows.length >= FLY_HASH_MIN_ROWS &&
+        dimensions >= FLY_HASH_MIN_DIMENSIONS && queryVector.length === dimensions) {
+      if (snapshot.flyHash?.version !== version || snapshot.flyHash?.dimensions !== dimensions) {
+        const rows = snapshot.rows.filter(eligible);
+        snapshot.flyHash = {
+          version, dimensions,
+          index: rows.length >= FLY_HASH_MIN_ROWS ? new FlyHashIndex(rows, dimensions) : undefined,
+        };
+      }
+      const candidates = snapshot.flyHash.index?.candidates(queryVector);
+      if (candidates && candidates.length >= pool) {
+        const hits = await this.rankVectors(queryVector, candidates, filter, pool);
+        if (hits.length === pool) return hits;
+      }
+    }
+    return this.rankVectors(queryVector, snapshot.rows.filter(eligible), filter, pool);
+  }
+
+  private async rankVectors(
+    queryVector: number[],
+    embeddings: EmbeddingVector[],
+    filter: NodeFilter,
+    pool: number,
+  ): Promise<{ node: MemoryNode; similarity: number }[]> {
     const scored = embeddings
-      .filter((e) => e.modelVersion === version && e.dimensions === dimensions && e.vector.length === queryVector.length)
       .map((e) => ({ nodeId: e.nodeId, similarity: cosineSimilarity(queryVector, e.vector) }))
       .filter((e) => Number.isFinite(e.similarity))
       .sort((a, b) => b.similarity - a.similarity || compareBinary(a.nodeId, b.nodeId));
