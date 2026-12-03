@@ -192,6 +192,20 @@ Vectors live in a dedicated {@link MemoryEmbedding} side store keyed by `(nodeId
 
 **Why:** Embedding models change; two models' vectors are not comparable. Keeping vectors inline welds the memory to one model and one moment. As a separate, per-model cache, upgrading the embedding model is a re-index (`setEmbedding` again), never a data-loss migration — the memory itself is untouched.
 
+### Approximate vector recall
+
+`new HybridRetriever(store, embedder, { vectorSearch: "flyhash" })` enables an
+in-memory candidate index over the existing embeddings. It works with any
+embedder and uses exact cosine to rank its shortlist. Exact search is the
+default. FlyHash requires at least 2,048 compatible vectors of 16 or more
+dimensions and uses an exact scan if the shortlist cannot fill the scoped
+candidate pool. Duplicate detection always uses exact search.
+
+The first vector recall after a cache refresh builds the index. Later recalls
+can run faster, with some exact neighbours missed. Run
+`node bench/bench-vectors.mjs /path/to/scratch.db 20000 --compare-flyhash`
+after building to compare warm latency, cold latency and recall@10.
+
 ---
 
 ## Phase Roadmap

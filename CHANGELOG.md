@@ -13,6 +13,10 @@ earlier were GitHub releases only.
 
 ### Added
 
+- `HybridRetriever` supports an opt-in FlyHash candidate index
+  (`vectorSearch: "flyhash"`) for faster warm vector recall with exact cosine
+  reranking. Exact vector search is the default.
+
 - **Benchmark: the event study waits out a usage limit** (`bench/longmemeval/event-study.mjs
   --wait-on-limit N`). An arm stopped by a subscription usage limit is resumed after N minutes, at
   most 24 times; any other failure still stops the study. `run.mjs` now exits 3 when a usage limit
