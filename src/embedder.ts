@@ -8,6 +8,8 @@
  * re-index, not a migration.
  */
 
+import { onnxSessionOptions } from "./onnx-threads.js";
+
 export interface Embedder {
   /** Model tag stored with every vector (e.g. "xenova/all-MiniLM-L6-v2"). */
   readonly model: string;
@@ -106,6 +108,7 @@ export async function loadFeatureExtractor(cacheDir?: string): Promise<FeatureEx
   const { pipeline, env } = await import("@huggingface/transformers");
   if (cacheDir) env.cacheDir = cacheDir;
   return (await pipeline("feature-extraction", "Xenova/all-MiniLM-L6-v2", {
+    ...onnxSessionOptions(),
     dtype: "fp32",
   })) as unknown as FeatureExtractor;
 }

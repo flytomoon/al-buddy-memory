@@ -14,6 +14,8 @@
  * model changes only the order of the next recall.
  */
 
+import { onnxSessionOptions } from "./onnx-threads.js";
+
 export interface Reranker {
   /** The model that scores, e.g. "Xenova/ms-marco-MiniLM-L-6-v2". */
   readonly model: string;
@@ -160,7 +162,7 @@ export class LocalReranker implements Reranker {
       const { AutoTokenizer, AutoModelForSequenceClassification } = await import("@huggingface/transformers");
       const [tokenizer, classify] = await Promise.all([
         AutoTokenizer.from_pretrained(this.model),
-        AutoModelForSequenceClassification.from_pretrained(this.model, { dtype: this.dtype as "fp32" }),
+        AutoModelForSequenceClassification.from_pretrained(this.model, { ...onnxSessionOptions(), dtype: this.dtype as "fp32" }),
       ]);
       return { tokenizer: tokenizer as unknown as PairTokenizer, classify: classify as unknown as PairClassifier };
     })();

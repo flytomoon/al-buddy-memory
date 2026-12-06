@@ -21,6 +21,7 @@
  * is gitignored) and handed only to the proxy; the harness gets a
  * placeholder. Without `--dry-run` and with no key, nothing runs.
  */
+import "../lib/background.mjs"; // first: caps onnx threads and lowers priority before any model loads
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";

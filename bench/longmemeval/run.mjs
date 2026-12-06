@@ -8,6 +8,7 @@
 // and retrieval numbers, every answer) and, beside it, the answers in the
 // official hypothesis format so the official evaluate_qa.py can re-judge them.
 // See bench/longmemeval/README.md for every flag and what the numbers mean.
+import "../lib/background.mjs"; // first: caps onnx threads and lowers priority before any model loads
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { cpus, loadavg, totalmem } from "node:os";

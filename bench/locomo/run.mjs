@@ -11,6 +11,7 @@
 // (settings, model ids, commit, every count, every answer), and beside it the
 // same name with .summary.json (the scoreboard, no per-question rows). The
 // last line printed is "RESULT: ...". See bench/locomo/README.md.
+import "../lib/background.mjs"; // first: caps onnx threads and lowers priority before any model loads
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { cpus, loadavg, totalmem } from "node:os";
