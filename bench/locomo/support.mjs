@@ -54,7 +54,7 @@ const nameRe = (name, extra = "") => new RegExp(`(?<![\\p{L}\\p{N}])(?:${extra}$
 const firstName = (s) => s.trim().split(/\s+/)[0];
 
 /** Whether `question` names `name`: the name itself, or a capitalised word of three or more letters it begins with ("Deb" for Deborah). */
-function namesSpeaker(question, name) {
+export function namesSpeaker(question, name) {
   if (nameRe(name).test(question)) return true;
   return (question.match(/(?<![\p{L}\p{N}])\p{Lu}\p{Ll}{2,}(?![\p{L}\p{N}])/gu) ?? []).some((w) => w.length < name.length && name.startsWith(w));
 }

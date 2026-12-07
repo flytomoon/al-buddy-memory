@@ -27,6 +27,9 @@ npm ci && npm run build               # the benchmark measures the built package
 node bench/locomo/download.mjs        # once: the data and the audit key, each checked by SHA-256
 node bench/locomo/run.mjs --expand --conversations 1 --answerer none   # smoke: retrieval only, no model
 node bench/locomo/run.mjs --expand --strip-speakers --content-words --neighbours 34 --support-check --wait-on-limit 60 --resume   # full run: 1,986 questions, about 4,070 model calls
+node bench/locomo/run.mjs --arm full-context --wait-on-limit 60 --resume   # the ceiling: the whole conversation, about 4,070 calls at ~5x the reader tokens
+node bench/locomo/run.mjs --arm no-memory --wait-on-limit 60 --resume      # the negative control: no memory, about 4,070 calls
+node bench/locomo/rescore.mjs <a result file>                              # category 5 re-scored, categories 1-4 recounted; no model call
 ```
 
 Both files go to `bench/locomo/data/`, which git and the npm package leave out (the data is
@@ -61,6 +64,7 @@ row stop the run. The last line printed is always `RESULT: …`.
 | Flag | Default | |
 |---|---|---|
 | `--conversations N` | all 10 | The first N conversations, in file order. |
+| `--arm recall\|full-context\|no-memory` | `recall` | What the reader is shown: what recall returns, the whole conversation, or nothing ([below](#the-full-context-and-no-memory-arms)). The other two refuse the recall options. |
 | `--categories a,b` | all five | Only these category numbers, e.g. `5` for the adversarial ones. |
 | `--retrieval hybrid\|keyword` | `hybrid` | `hybrid` is the library's recall: keywords and on-device vectors, fused. `keyword` needs no model. |
 | `--expand` | off | Recall reads the question's time and counting cues. LoCoMo's questions carry no date, so "now" is the date of the conversation's last session. |
@@ -69,7 +73,7 @@ row stop the run. The last line printed is always `RESULT: …`.
 | `--content-words` | off | The library's `RecallOptions.contentWords`: the keyword list searches the question's content words. |
 | `--neighbours N` | `0` (off) | Show the first N recalled turns, then the turn after and before each in its session, then the rest of recall, up to `--top-k`. |
 | `--support-check` | off | Before the reader answers, check the shown turns say the thing of the person asked about; when they don't, the context ends with a note ([below](#multi-hop-and-adversarial-options)). No model call. |
-| `--baseline file.summary.json` | | Print this run beside an earlier one, category by category, with recall p50, in the last lines and the `RESULT:` line; a fall of more than 1 point is called a regression. |
+| `--baseline file.summary.json` | | Print this run beside an earlier one, category by category, with recall p50, in the last lines and the `RESULT:` line; a fall of more than 1 point is called a regression. Category 5 is compared by the abstention judge, and by the no-model scorer when both runs have it. |
 | `--recall-pool N` | `100` | How many memories one recall returns, half from each list. |
 | `--reading c25\|memos` | `c25` | The answer prompt (below). |
 | `--answerer claude\|command:<cmd>\|none` | `claude` | `none` runs retrieval only. |
@@ -103,13 +107,79 @@ CORRECT"), which the audit found accepts 62.81% of deliberately vague wrong answ
 the last `{"label": …}` object it writes; with none, the one of CORRECT and WRONG it holds; a
 response with neither or both is an error for that question, never a wrong answer.
 
-**The adversarial questions** have no official grader. Each is graded twice: by LongMemEval's
-official abstention judge prompt, verbatim, with an explanation naming the trap answer
-(`adversarialExplanation` in [`prompts.mjs`](prompts.mjs)) and LongMemEval's yes/no rule; and by
-LoCoMo's own rule from `task_eval/evaluation.py` (the answer contains "not mentioned" or "no
-information available").
+**The adversarial questions** have no working official grader. LoCoMo ships two, and neither works
+(the audit's "Category 5 evaluation gap"). Its multiple-choice formatter reads an `answer` field
+that 444 of the 446 questions do not have. Its keyword rule credits only the literal phrases "not
+mentioned" and "no information available", so "The memories don't say" is scored wrong. The
+dataset gives each question a trap (`adversarial_answer`, the plausible wrong answer) and no right
+answer, because the right answer is always the same: the conversation does not say this of the
+person asked about. Each answer is graded three ways:
+
+- **The no-model scorer** ([`adversarial.mjs`](adversarial.mjs)), the one to read. An answer is
+  right when its first sentence abstains ("Not stated in the memories.", "No kitten is
+  mentioned.") or rejects the premise. Rejecting the premise means negating the person the
+  question names ("Audrey, not Andrew, saw the flyer.", "Tim never signed with a team."),
+  negating a word of the question ("…painting, not writing."), or saying the names are mixed up.
+  It is wrong when it leads with an answer, however vague, whatever follows ("Luna. That was John's
+  cousin's dog, though."). It is also wrong when it gives the trap before taking it back ("40
+  points (it was John, not Tim)"), hedges an answer ("Peaceful, though not explicitly stated"), or
+  abstains and then guesses ("…but probably X") in that sentence or the next. A final answer the
+  reader writes ("Answer: …", or a bold last line) has to abstain or reject too. The reader prompt
+  asks for five or six words, so the lead is the answer. No model is called, so the verdict is the
+  same on every run. Its unit tests ([`adversarial.test.ts`](adversarial.test.ts)) include a known
+  unanswerable item that scores right and a vague wrong answer that fails. Over the 446 real
+  questions, every trap given as the answer is scored wrong. The exceptions are the two questions
+  whose trap is itself "Not mentioned". Six plain ways of saying "not mentioned" are scored right
+  on all 446.
+- **The abstention judge**: LongMemEval's official abstention judge prompt, verbatim, with an
+  explanation naming the trap answer (`adversarialExplanation` in [`prompts.mjs`](prompts.mjs))
+  and LongMemEval's yes/no rule. It is kept beside the scorer because wording rules miss phrasings
+  they do not list. Where the two disagree, read the answers: `rescore.mjs` lists them. The judge
+  is not consistent about an answer that leads with the right person ("Melanie, not Caroline, ran
+  the charity race.").
+- **LoCoMo's own keyword rule**, from `task_eval/evaluation.py`, for comparison with the original
+  code.
 
 The tests in [`locomo.test.ts`](locomo.test.ts) pin each copied prompt by SHA-256.
+
+## The full-context and no-memory arms
+
+`--arm` sets what the reader is shown, with the same prompt, judge and key:
+
+- `recall` (the default) is the benchmark: what this library's recall returns.
+- `full-context` builds no memory and shows the reader every turn of the conversation. This is
+  the ceiling, so a recall result can be read as what recall keeps of it. A conversation runs to
+  369 to 689 turns, so each answer reads about five times what a recall answer reads
+  (roughly 20,000 input tokens, against about 4,000).
+- `no-memory` is the negative control. It shows the reader no turn at all, only the heading, so
+  it answers from the question alone. On categories 1 to 4 it measures what guessing and a lenient
+  judge score with no memory. On category 5 every right answer is then an abstention, so it also
+  checks the scorer: a scorer that marks many of those wrong is missing a way of saying "not
+  mentioned".
+
+Both arms refuse the recall options (`--expand`, `--strip-speakers`, `--content-words`,
+`--neighbours`, `--support-check`) and `--answerer none`. Their rows carry `arm` and
+`retrieval: { skipped: "<arm>" }`, and no recall time. A full-context row gives
+`shownTurnCount` instead of the list of every turn's id. Results are named
+`<date>-locomo-full-context[-full].json` and `<date>-locomo-no-memory[-full].json`. Each arm costs
+the same number of model calls as a recall run.
+
+## Re-scoring a result that is already written
+
+```sh
+node bench/locomo/rescore.mjs <results folder>/2026-11-18-locomo.json
+```
+
+[`rescore.mjs`](rescore.mjs) calls no model. It scores every adversarial answer in a per-question
+result file with the no-model scorer. That includes files written before the scorer existed. It
+also recounts categories 1 to 4 from the rows' own verdicts and checks the counts against the
+file's summary, so a published number is confirmed from its rows. It reads the pinned dataset for
+each conversation's speakers, and refuses a dataset whose SHA-256 is not the one the run used. It
+writes `<name>.rescore.json` beside the file (or `--out`) and never overwrites one. That file holds
+each answer's verdict and reason, and every question where the scorer and the run's abstention
+judge disagree, with the sentence the scorer read. A row the run failed is listed as skipped, with
+its error. An answer that cannot be scored is listed with why, and three in a row stop it. It
+prints attempted against scored, and its last line is `RESULT: …`.
 
 ## What a result reports
 
@@ -120,13 +190,17 @@ judge as the CLI names them, and for every question its recall, the turns shown,
 verdicts and the tokens. Beside it, the same name with `.summary.json` holds the same header and
 summary without the per-question rows, plus `table`: one row per category (4, 1, 2, 3, then the
 four together) with its size, how many were judged, and accuracy against the published key and the
-corrected one side by side; and category 5 on its own row, `inOverall: false`, by the abstention
-judge and the keyword rule. Its `summary`:
+corrected one side by side; and category 5 on its own row, `inOverall: false`, by the no-model
+scorer (`soundScorer`), the abstention judge and the keyword rule. Its `summary`:
 
 - `scored`: accuracy on categories 1 to 4 against the published key and the corrected one, overall
   and per category with its size; `keyChanged` counts the verdicts the corrected key flipped, each
   way.
-- `adversarial`: category 5 by the abstention judge and by the keyword rule. Not in `scored`.
+- `adversarial`: category 5, not in `scored`. `soundScorer` is the no-model scorer's accuracy, the
+  count of answers per reason (`abstained`, `premise-rejected`, `answered`, `guessed`), and how
+  often it agrees with the abstention judge (`withJudge`). Beside it are the abstention judge and
+  the keyword rule. Each adversarial row carries `adversarialCorrect` and `adversarialReason`. An
+  empty answer is that question's error, not a wrong answer.
 - `retrieval`, no model involved: whether the turns the dataset cites as evidence are in the top k
   recall returned (`any@k`, `all@k` for k = 5, 10, 20, 50) and in what the reader was shown
   (`shownAllEvidence`), per category. The dataset's evidence has typos (`D30:05`, `D:11:26`,

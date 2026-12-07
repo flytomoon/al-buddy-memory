@@ -8,10 +8,35 @@ import { loadavg } from "node:os";
 
 import { UsageLimitError } from "../longmemeval/answerers.mjs";
 import { judgeLabel as longMemEvalLabel } from "../longmemeval/prompts.mjs";
-import { adjacentTurns, ingestConversation, recallTurns, showTurns } from "./memory.mjs";
+import { scoreAdversarial } from "./adversarial.mjs";
+import { adjacentTurns, conversationTurns, ingestConversation, recallTurns, showTurns } from "./memory.mjs";
 import { readerInputTokens, retrievalFor } from "./metrics.mjs";
 import { adversarialJudgePrompt, answerPrompt, judgeLabel, judgePrompt, keywordRule } from "./prompts.mjs";
 import { supportCheck, supportNote } from "./support.mjs";
+
+/**
+ * What the reader is shown, one arm per run:
+ *   - `recall`: what the library's recall returns for the question (the
+ *     benchmark itself);
+ *   - `full-context`: every turn of the conversation, no memory built: the
+ *     ceiling, so a result shows what recall costs against reading it all;
+ *   - `no-memory`: no turn at all, the negative control: what the reader and
+ *     judge score from the question alone (guessing, and a lenient judge).
+ *     On category 5 every right answer is then an abstention, so it also
+ *     checks the adversarial scorer: a scorer that marks many of those wrong
+ *     is missing a way of saying "not mentioned".
+ */
+export const ARMS = ["recall", "full-context", "no-memory"];
+
+/**
+ * The two arms that build no memory: each question carries the turns it is
+ * shown (all of them, or none) and no recall.
+ */
+export function armConversation(conversation, questions, arm) {
+  if (arm !== "full-context" && arm !== "no-memory") throw new Error(`armConversation is for the full-context and no-memory arms, not ${JSON.stringify(arm)}`);
+  const turns = arm === "full-context" ? conversationTurns(conversation) : [];
+  return { memories: null, recalled: questions.map((question) => ({ question, turns, memoriesRecalled: null, recall: null })) };
+}
 
 /**
  * Build `conversation`'s memory and recall each of `questions` against it, one
@@ -65,29 +90,38 @@ function baseRow(question, auditKey) {
  * answerer) the reader's answer, then (with judges) the verdicts. A scored
  * question is judged by the pinned LoCoMo judge against the published
  * answer, and again against the audit's when the audit changes it
- * (`labelCorrected`; otherwise the same verdict). An adversarial one is judged
- * by `abstentionJudge` on whether it says the conversation does not hold the
- * answer, and by LoCoMo's keyword rule.
+ * (`labelCorrected`; otherwise the same verdict). An adversarial one is scored
+ * by `scoreAdversarial` (no model: `adversarialCorrect`, `adversarialReason`),
+ * then judged by `abstentionJudge` on whether it says the conversation does
+ * not hold the answer, and by LoCoMo's keyword rule. An empty answer to an
+ * adversarial question is that question's error, not a wrong answer.
  *
  * `neighbours` fills what is shown with the turns beside the first N recalled
  * (`showTurns`); `support` runs the support check on what is shown, records
  * it on the row (with no answerer too), and, when it fires, ends the reader's
- * context with its note.
+ * context with its note. Both read recall's turns, so they are refused in the
+ * full-context and no-memory arms, which show `recalled.turns` as they are
+ * and report no retrieval.
  */
-export async function evaluateQuestion(conversation, recalled, { memories, topK = 40, neighbours = 0, support = false, reading = "c25", answerer = null, judge = null, abstentionJudge = null, auditKey = null } = {}) {
+export async function evaluateQuestion(conversation, recalled, { memories, arm = "recall", topK = 40, neighbours = 0, support = false, reading = "c25", answerer = null, judge = null, abstentionJudge = null, auditKey = null } = {}) {
   const started = Date.now();
   const { question, turns } = recalled;
+  if (!ARMS.includes(arm)) throw new Error(`Unknown arm ${JSON.stringify(arm)} (use ${ARMS.join(", ")})`);
+  if (arm !== "recall" && (neighbours || support)) throw new Error(`The ${arm} arm shows no recall, so neighbours and the support check (which read recall's turns) do not apply`);
   if (neighbours && !recalled.adjacent) throw new Error("neighbours needs the recalled turns' neighbours: recall with the same neighbours option");
-  const shown = showTurns(turns, { topK, neighbours, adjacent: recalled.adjacent });
+  const shown = arm === "recall" ? showTurns(turns, { topK, neighbours, adjacent: recalled.adjacent }) : turns;
   const check = support ? supportCheck(question.question, conversation.speakers, shown) : null;
   const row = {
     ...baseRow(question, auditKey),
+    arm,
     memories,
     memoriesRecalled: recalled.memoriesRecalled,
     ...(recalled.query !== undefined && recalled.query !== question.question ? { recallQuery: recalled.query } : {}),
     recall: recalled.recall,
-    retrieval: retrievalFor(turns.map((t) => t.diaId), shown.map((t) => t.diaId), question.evidence),
-    shownTurns: shown.map((t) => t.diaId),
+    retrieval: arm === "recall" ? retrievalFor(turns.map((t) => t.diaId), shown.map((t) => t.diaId), question.evidence) : { skipped: arm },
+    // The full-context arm shows every turn: the count says it, without ~600 ids on every row.
+    ...(arm === "full-context" ? {} : { shownTurns: shown.map((t) => t.diaId) }),
+    shownTurnCount: shown.length,
     ...(check ? { supportCheck: check } : {}),
     reading,
   };
@@ -103,6 +137,9 @@ export async function evaluateQuestion(conversation, recalled, { memories, topK 
       answerNotionalCostUsd: answer.notionalCostUsd,
     });
     if (question.adversarial) {
+      // First, so an answer it cannot score (an empty one) costs no verdict call.
+      const sound = scoreAdversarial(answer.text, { question: question.question, speakers: conversation.speakers, adversarialAnswer: question.adversarialAnswer });
+      Object.assign(row, { adversarialCorrect: sound.correct, adversarialReason: sound.reason, ...(sound.ledWithTrap ? { adversarialLedWithTrap: true } : {}) });
       row.keywordRule = keywordRule(answer.text);
       if (abstentionJudge) {
         const verdict = await abstentionJudge.complete(adversarialJudgePrompt(question, answer.text));
@@ -131,6 +168,8 @@ export async function evaluateQuestion(conversation, recalled, { memories, topK 
  * A stopped run throws, carrying `attempted` and `succeeded`.
  */
 export async function runLocomo(lib, conversations, options, { concurrency = 4, onRow = () => {}, done = new Set() } = {}) {
+  const arm = options.arm ?? "recall";
+  if (!ARMS.includes(arm)) throw new Error(`Unknown arm ${JSON.stringify(arm)} (use ${ARMS.join(", ")})`);
   const rows = [];
   let stop = null;
   let attempted = 0;
@@ -153,7 +192,7 @@ export async function runLocomo(lib, conversations, options, { concurrency = 4, 
     if (todo.length === 0) continue;
     let built;
     try {
-      built = await recallConversation(lib, conversation, todo, options);
+      built = arm === "recall" ? await recallConversation(lib, conversation, todo, options) : armConversation(conversation, todo, arm);
     } catch (e) {
       const why = `building the memory of ${conversation.sampleId} failed: ${e?.message ?? e}`;
       for (const q of todo) {
