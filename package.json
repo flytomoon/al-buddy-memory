@@ -45,6 +45,7 @@
     "!bench/locomo/data",
     "!bench/omnimemeval/.harness",
     "!bench/results/.progress",
+    "!bench/results/a5",
     "!bench/**/*.test.ts",
     "!bench/**/fixture*",
     "!bench/**/*.py",

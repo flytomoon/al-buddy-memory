@@ -290,7 +290,7 @@ describe("LoCoMo harness — memory, recall, verdicts and a run", () => {
     const limited = { ...reader(), complete: async (p: string) => (++calls === 2 ? Promise.reject(new UsageLimitError("usage limit reached")) : reader().complete(p)) };
     const run = runLocomo(lib, [conversation()], { store, answerer: limited }, { concurrency: 1 });
     await expect(run).rejects.toBeInstanceOf(UsageLimitError);
-    await run.catch((e: { rows: unknown[]; attempted: number }) => expect([e.rows.length, e.attempted]).toEqual([1, 1]));
+    await run.catch((e: { rows: unknown[]; attempted: number }) => expect([e.rows.length, e.attempted]).toEqual([1, 2]));
   });
 
   it("a memory that cannot be built errors its questions with the reason, and stops after three", async () => {

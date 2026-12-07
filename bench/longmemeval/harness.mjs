@@ -9,7 +9,7 @@ import { corpusOf, isAbstention, parseSessionDate, retrievalSkipReason } from ".
 import { ingestHistory, recallRounds, rerankGate } from "./memory.mjs";
 import { retrievalMetrics, shownEvidence, summarizeQa, summarizeRecallTime, summarizeRetrieval } from "./metrics.mjs";
 import { answerPrompt, judgePrompt, judgeLabel } from "./prompts.mjs";
-import { UsageLimitError } from "./answerers.mjs";
+import { BenchmarkStopError } from "./answerers.mjs";
 
 /**
  * Evaluate one instance. `answerer` and `judge` may be null: without an
@@ -122,7 +122,7 @@ export async function runInstances(lib, instances, options, { concurrency = 4, o
       try {
         row = await evaluateInstance(lib, instance, { ...options, exclusive });
       } catch (e) {
-        if (e instanceof UsageLimitError) {
+        if (e instanceof BenchmarkStopError) {
           stop ??= e;
           return;
         }
