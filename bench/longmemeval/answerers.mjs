@@ -26,8 +26,17 @@ export const METERED_ENV = [
 /** A neutral system prompt in place of the CLI's own coding-agent one; the official runs send none. */
 export const DEFAULT_SYSTEM_PROMPT = "You are a helpful assistant.";
 
-/** The subscription stopped answering (usage limit). Retrying burns nothing but time; the run stops and can resume. */
-export class UsageLimitError extends Error {}
+/** A run-level stop must bypass per-question retries and suppress the score. */
+export class BenchmarkStopError extends Error {}
+
+/** The subscription stopped answering (usage limit). */
+export class UsageLimitError extends BenchmarkStopError {}
+
+export function requireReportedModel(modelIds = [], model) {
+  if (modelIds.length !== 1 || modelIds[0] !== model) {
+    throw new BenchmarkStopError(`Requested ${model}, but Claude reported ${modelIds.join(", ") || "no model id"}`);
+  }
+}
 
 /** run.mjs's exit code when a usage limit stopped it (any other stop exits 2); the run resumes with --resume. */
 export const LIMIT_EXIT_CODE = 3;
@@ -118,7 +127,7 @@ async function withRetries(fn, { retries, retryDelayMs }) {
     try {
       return await fn();
     } catch (e) {
-      if (e instanceof UsageLimitError || attempt >= retries) throw e;
+      if (e instanceof BenchmarkStopError || attempt >= retries) throw e;
       await sleep(retryDelayMs * (attempt + 1));
     }
   }
@@ -136,6 +145,8 @@ export function claudeCli({
   timeoutMs = 300_000,
   retries = 2,
   retryDelayMs = 10_000,
+  beforeCall,
+  exactModel = false,
   env = process.env,
   cwd = tmpdir(),
 } = {}) {
@@ -158,10 +169,13 @@ export function claudeCli({
     async complete(prompt) {
       return withRetries(
         async () => {
+          await beforeCall?.();
           const run = await runProcess([...command, ...args], prompt, { env: childEnv, cwd, timeoutMs });
           if (run.timedOut) throw new Error(`claude -p timed out after ${timeoutMs} ms`);
           if (run.stdout.trim() === "") throw new Error(`claude -p exited ${run.code} with no output: ${run.stderr.slice(-500).trim()}`);
-          return parseClaudeJson(run.stdout);
+          const result = parseClaudeJson(run.stdout);
+          if (exactModel) requireReportedModel(result.modelIds, model);
+          return result;
         },
         { retries, retryDelayMs },
       );
@@ -195,9 +209,9 @@ export function shellCommand(cmd, { timeoutMs = 300_000, retries = 1, retryDelay
  * `effort` and `system` (the system prompt; default DEFAULT_SYSTEM_PROMPT)
  * only apply to `claude`.
  */
-export function answererFromSpec(spec, { model, effort, system, claudeCommand } = {}) {
+export function answererFromSpec(spec, { model, effort, system, claudeCommand, claudeOptions } = {}) {
   if (spec === "none") return null;
-  if (spec === "claude") return claudeCli({ model, effort, ...(system ? { system } : {}), ...(claudeCommand ? { command: claudeCommand } : {}) });
+  if (spec === "claude") return claudeCli({ ...claudeOptions, model, effort, ...(system ? { system } : {}), ...(claudeCommand ? { command: claudeCommand } : {}) });
   if (spec.startsWith("command:")) return shellCommand(spec.slice("command:".length));
   throw new Error(`Unknown answerer "${spec}" (use claude, command:<shell command>, or none)`);
 }

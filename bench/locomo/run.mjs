@@ -20,6 +20,7 @@ import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
 import { PROGRESS_DIR, RESULTS_DIR, REPO_ROOT, isoDate, resultPath, runInfo, writeJson } from "../lib/run-info.mjs";
+import { a5ClaudeOptions } from "../lib/a5-subscription.mjs";
 import { DEFAULT_SYSTEM_PROMPT, UsageLimitError, answererFromSpec, runProcess, subscriptionEnv } from "../longmemeval/answerers.mjs";
 import { sha256File } from "../longmemeval/download.mjs";
 import { SCORING_SOURCE as LONGMEMEVAL_JUDGE_SOURCE } from "../longmemeval/prompts.mjs";
@@ -69,6 +70,7 @@ try {
       fresh: { type: "boolean", default: false },
       "allow-unpinned": { type: "boolean", default: false },
       "wait-on-limit": { type: "string", default: "0" },
+      a5: { type: "boolean", default: false },
     },
   }));
 } catch (e) {
@@ -164,6 +166,11 @@ try {
 }
 const questions = selected.flatMap((c) => c.questions);
 if (questions.length === 0) fail("No questions selected.");
+const info = runInfo();
+if (args.a5 && (info.dirty !== false || waitOnLimitMinutes || baseline || selected.length !== 10 ||
+    categories.length || Object.values(pins).some((pin) => !pin.verifiedAgainstManifest))) {
+  fail("--a5 requires a clean tree, the full pinned data and key, and a run without wait-on-limit or an earlier comparison");
+}
 
 // --- retrieval, reader and judges ------------------------------------------------
 const embedder = recallArm && args.retrieval === "hybrid" ? new lib.LocalEmbedder() : undefined;
@@ -179,10 +186,10 @@ let answerer;
 let judge;
 let abstentionJudge;
 try {
-  answerer = answererFromSpec(args.answerer, { model: args["answer-model"], claudeCommand });
-  // The LoCoMo judge with its own system prompt; the adversarial questions get LongMemEval's judge, with LongMemEval's (none: the CLI's neutral one).
-  judge = answerer ? answererFromSpec(args.judge, { model: args["judge-model"], system: JUDGE_SYSTEM, claudeCommand }) : null;
-  abstentionJudge = answerer ? answererFromSpec(args.judge, { model: args["judge-model"], claudeCommand }) : null;
+  const claudeOptions = await a5ClaudeOptions(args);
+  answerer = answererFromSpec(args.answerer, { model: args["answer-model"], claudeCommand, claudeOptions });
+  judge = answerer ? answererFromSpec(args.judge, { model: args["judge-model"], system: JUDGE_SYSTEM, claudeCommand, claudeOptions }) : null;
+  abstentionJudge = answerer && !args.a5 ? answererFromSpec(args.judge, { model: args["judge-model"], claudeCommand }) : null;
 } catch (e) {
   fail(e.message);
 }
@@ -194,7 +201,6 @@ if (answerer && [args.answerer, args.judge].includes("claude")) {
 }
 
 // --- settings, and where a partial run is kept ---------------------------------
-const info = runInfo();
 const ARM_DESCRIPTIONS = {
   "full-context": "full-context baseline: no memory is built and nothing is recalled; the reader is shown every turn of the conversation (bench/locomo/memory.mjs conversationTurns), in the same context template",
   "no-memory": "negative control: no memory is built and nothing is recalled; the reader is shown the context template's heading and no turn, so it answers from the question alone",
@@ -234,7 +240,7 @@ const recallSettings = {
   concurrency,
   recallTiming: "per question, the wall-clock and CPU time of the HybridRetriever.recall call alone, recalls run one at a time with nothing else in this process",
 };
-const settings = recallArm ? recallSettings : armSettings;
+const settings = { ...(recallArm ? recallSettings : armSettings), ...(args.a5 ? { protocol: "A5" } : {}) };
 const describe = (a) => (a ? { ...a.describe(), ...(a.kind === "claude-cli" ? { cliVersion: claudeVersion } : {}) } : null);
 const answererInfo = describe(answerer);
 const judgeInfo = describe(judge);
@@ -280,7 +286,7 @@ console.log(
   `LoCoMo: ${selected.length} conversation(s), ${questions.length} questions (${questions.length - adversarialCount} scored, ${adversarialCount} adversarial; ${corrected} with an audit-corrected answer; ${done.size} already done), ` +
     `${recallArm ? `retrieval ${args.retrieval}${args.expand ? " with expand" : ""}, top ${topK} turns` : `arm ${arm} (${settings.shown} shown, no recall)`}, reading ${args.reading}, ` +
     `answerer ${answererInfo ? `${answererInfo.kind} ${answererInfo.requestedModel ?? answererInfo.command}` : "none"}, judge ${judgeInfo ? `${judgeInfo.kind} ${judgeInfo.requestedModel ?? judgeInfo.command}` : "none"}` +
-    `${answerer ? `, up to ${todo.length * (judge ? 2 : 1) + (judge ? todo.filter((q) => auditKey.has(q.question_id)).length : 0)} model calls` : ""}.`,
+    `${answerer ? `, up to ${todo.length + todo.filter((q) => q.adversarial ? abstentionJudge : judge).length + (judge ? todo.filter((q) => auditKey.has(q.question_id)).length : 0)} model calls` : ""}.`,
 );
 for (const [key, pin] of Object.entries(pins)) if (!pin.verifiedAgainstManifest) console.log(`WARNING: ${localFiles[key]} (${key}) is not verified against dataset.json; the result will record that.`);
 
@@ -341,6 +347,9 @@ const byId = readProgress();
 const rows = questions.map((q) => byId.get(q.question_id)).filter(Boolean);
 const summary = summarize(rows);
 if (summary.questions === summary.errors) fail(`Attempted ${summary.questions} question(s), succeeded 0; errors are recorded in ${progressPath}.`);
+if (args.a5 && (rows.length !== questions.length || summary.errors)) {
+  fail(`Attempted ${rows.length} of ${questions.length} questions and succeeded on ${rows.length - summary.errors}. Retry with --resume using ${progressPath}.`);
+}
 const comparison = baseline ? compareToBaseline(summary, baseline.summary) : null;
 // Every question of all ten conversations, answered and judged: `<date>-locomo-full.json`. Anything less: `<date>-locomo.json`.
 // The other arms carry their name: `<date>-locomo-full-context-full.json`, `<date>-locomo-no-memory.json`.

@@ -17,6 +17,7 @@ import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
 import { PROGRESS_DIR, RESULTS_DIR, REPO_ROOT, isoDate, resultPath, runInfo, writeJson } from "../lib/run-info.mjs";
+import { a5ClaudeOptions } from "../lib/a5-subscription.mjs";
 import { LIMIT_EXIT_CODE, UsageLimitError, answererFromSpec, runProcess, subscriptionEnv } from "./answerers.mjs";
 import { loadInstances, selectInstances } from "./dataset.mjs";
 import { DATA_DIR, readManifest, sha256File } from "./download.mjs";
@@ -61,6 +62,7 @@ const { values: args } = parseArgs({
     resume: { type: "boolean", default: false },
     fresh: { type: "boolean", default: false },
     "allow-unpinned": { type: "boolean", default: false },
+    a5: { type: "boolean", default: false },
   },
 });
 
@@ -105,6 +107,10 @@ try {
   fail(`--types: ${e.message}`);
 }
 if (instances.length === 0) fail("No questions selected.");
+const info = runInfo();
+if (args.a5 && (info.dirty !== false || !pinned || args.variant !== "s" || instances.length !== 500 || args["extract-events"])) {
+  fail("--a5 requires a clean tree, all 500 pinned LongMemEval_S questions, and no event extraction");
+}
 
 // --- retrieval, answerer and judge -----------------------------------------
 if (!["hybrid", "keyword"].includes(args.retrieval)) fail(`--retrieval must be hybrid or keyword (got ${args.retrieval})`);
@@ -141,8 +147,9 @@ const rerankDepth = args["rerank-depth"] !== undefined ? int("rerank-depth", 1) 
 if (rerankDepth !== null && !reranker) fail("--rerank-depth needs --rerank.");
 const fastPath = fastPathOptions({ contentWords: args["content-words"] });
 const claudeCommand = [args["claude-bin"]];
-const answerer = answererFromSpec(args.answerer, { model: args["answer-model"], claudeCommand });
-const judge = answerer ? answererFromSpec(args.judge, { model: args["judge-model"], claudeCommand }) : null;
+const claudeOptions = await a5ClaudeOptions(args).catch((e) => fail(e.message));
+const answerer = answererFromSpec(args.answerer, { model: args["answer-model"], claudeCommand, claudeOptions });
+const judge = answerer ? answererFromSpec(args.judge, { model: args["judge-model"], claudeCommand, claudeOptions }) : null;
 for (const flag of ["events-cache", "events-model"]) if (args[flag] !== undefined && !args["extract-events"]) fail(`--${flag} requires --extract-events`);
 if (args["events-extractor"] !== "claude" && !args["extract-events"]) fail("--events-extractor requires --extract-events");
 if (args["events-extractor"] === "none") fail("--events-extractor must be claude or command:<shell command>");
@@ -163,8 +170,8 @@ if ([args.answerer, args.judge].includes("claude") || (extractor && args["events
 }
 
 // --- settings, and where a partial run is kept ------------------------------
-const info = runInfo();
 const settings = {
+  ...(args.a5 ? { protocol: "A5" } : {}),
   variant: args.variant,
   selection: { limit: args.limit === undefined ? null : Number(args.limit), types: types.length ? types.join(",") : null, stratified: args.limit !== undefined, questions: instances.length },
   store: "SqliteMemoryStore(':memory:'), a fresh one per question",
@@ -280,6 +287,9 @@ const byId = new Map(readFileSync(progressPath, "utf8").split("\n").filter(Boole
 const rows = instances.map((x) => byId.get(x.question_id)).filter(Boolean);
 const summary = summarize(rows);
 if (summary.questions === summary.errors) fail(`Attempted ${summary.questions} question(s), succeeded 0; errors are recorded in ${progressPath}.`);
+if (args.a5 && (rows.length !== instances.length || summary.errors)) {
+  fail(`Attempted ${rows.length} of ${instances.length} questions and succeeded on ${rows.length - summary.errors}. Retry with --resume using ${progressPath}.`);
+}
 const out = args.out ?? resultPath(RESULTS_DIR, isoDate(), "longmemeval");
 writeJson(out, {
   benchmark: "LongMemEval",

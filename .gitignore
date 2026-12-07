@@ -13,6 +13,8 @@ bench/longmemeval/data/
 bench/locomo/data/
 # A benchmark run's partial progress; the finished result goes to the results folder (bench/README.md).
 bench/results/.progress/
+# Unpublished A5 baseline bundles, recorded locally for paired regrades.
+bench/results/a5/
 # OmniMemEval's harness checkout, data, results, venv and stores.
 bench/omnimemeval/.harness/
 bench/omnimemeval/.harness.lock

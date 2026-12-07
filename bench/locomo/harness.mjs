@@ -6,7 +6,7 @@
  */
 import { loadavg } from "node:os";
 
-import { UsageLimitError } from "../longmemeval/answerers.mjs";
+import { BenchmarkStopError } from "../longmemeval/answerers.mjs";
 import { judgeLabel as longMemEvalLabel } from "../longmemeval/prompts.mjs";
 import { scoreAdversarial } from "./adversarial.mjs";
 import { adjacentTurns, conversationTurns, ingestConversation, recallTurns, showTurns } from "./memory.mjs";
@@ -218,8 +218,9 @@ export async function runLocomo(lib, conversations, options, { concurrency = 4, 
           try {
             row = await evaluateQuestion(conversation, recalled, { ...options, memories: built.memories });
           } catch (e) {
-            if (e instanceof UsageLimitError) {
+            if (e instanceof BenchmarkStopError) {
               stop ??= e;
+              attempted += 1;
               return;
             }
             row = { ...baseRow(recalled.question, options.auditKey), error: String(e?.message ?? e) };

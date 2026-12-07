@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { REPO_ROOT, findResult, isoDate, mainCheckout, privateHistoryDirs, resolveResultsDir, resultPath, runInfo } from "../lib/run-info.mjs";
-import { CHANNEL_ENV, METERED_ENV, UsageLimitError, answererFromSpec, claudeCli, parseClaudeJson, shellCommand, subscriptionEnv, withoutChannelEnv } from "./answerers.mjs";
+import { BenchmarkStopError, CHANNEL_ENV, METERED_ENV, UsageLimitError, answererFromSpec, claudeCli, parseClaudeJson, shellCommand, subscriptionEnv, withoutChannelEnv } from "./answerers.mjs";
 import { downloadFile, fileUrl, pinManifest, readManifest, verifyFile } from "./download.mjs";
 
 let dir: string;
@@ -89,6 +89,17 @@ describe("the claude -p answerer — the subscription, never a metered key", () 
   it("gives up on a call that never returns", async () => {
     const slow = claudeCli({ command: [process.execPath, stub], env: env({ STUB_MODE: "sleep" }), timeoutMs: 300, retries: 0, cwd: dir });
     await expect(slow.complete("hi")).rejects.toThrow(/timed out/);
+  });
+
+  it("honors an A5 stop before spawning and refuses a mismatched reported id without retrying", async () => {
+    const count = join(dir, "count-a5");
+    const options = { command: [process.execPath, stub], env: env({ STUB_COUNT: count }), cwd: dir, retryDelayMs: 1 };
+    const held = claudeCli({ ...options, beforeCall: () => { throw new BenchmarkStopError("below the floor"); } });
+    await expect(held.complete("hi")).rejects.toThrow("below the floor");
+    expect(existsSync(count)).toBe(false);
+    const wrong = claudeCli({ ...options, model: "claude-pinned-1-2", exactModel: true });
+    await expect(wrong.complete("hi")).rejects.toThrow("Claude reported stub-model-1");
+    expect(readFileSync(count, "utf8")).toBe("x");
   });
 
   it("reads the CLI's JSON result, its list form, and its failures", () => {

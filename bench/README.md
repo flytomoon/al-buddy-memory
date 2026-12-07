@@ -25,6 +25,29 @@ scripts that compare against the published LongMemEval run (`longmemeval/event-s
 `longmemeval/ceilings.mjs`) read its official labels from the private history, and say so and stop
 before any model call when they cannot find them.
 
+### A5 regrade baseline
+
+`node bench/a5-baseline.mjs --planned-calls 11875` is the usage steward's long run.
+`--plan` prints the budget without building, downloading or calling Claude.
+The run uses a clean library HEAD and the exact everyday Claude id from the
+adjacent `al-buddy-paperclip` checkout (`A5_AL_BUDDY_DIR` can name it explicitly).
+It uses that checkout's built steward policy and usage readings to start in
+quiet hours and check headroom before every model call.
+
+The bundle covers all 500 LongMemEval_S questions, with the committed 100-question
+dev split reported alongside its 400-question complement, and all 1,986 LoCoMo
+questions in each of the recall, full-context and no-memory arms. LoCoMo uses
+the audit's corrected key and the deterministic category-5 scorer. Each arm
+keeps its rows for paired comparisons. The LME and LoCoMo miss files record
+whether annotated evidence reached the reader so misses can be inspected by type.
+
+Complete bundles go to the ignored `bench/results/a5/<library commit>/`. If a
+run stops, the steward can rerun the same command during a later quiet window
+from the same clean commit and checkpoint directory. The checkpoints retain the
+original model pin. An interrupted process may leave `bench/results/.progress/a5.lock`
+behind. Its contents identify the launcher PID for confirming that the previous
+process and its benchmark child have exited before removing the lock.
+
 ## The harnesses
 
 | | Measures | Model calls |
