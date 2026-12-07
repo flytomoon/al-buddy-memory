@@ -63,6 +63,17 @@ export async function ingestConversation(lib, conversation, { embedder, store: n
   }
 }
 
+/**
+ * Every turn `ingestConversation` stores, in conversation order and in the
+ * same shape, without building a store: what the full-context arm shows the
+ * reader.
+ */
+export function conversationTurns(conversation) {
+  return conversation.sessions.flatMap((s) =>
+    [...s.turns.entries()].filter(([, turn]) => turn.text.trim() !== "" || turn.caption).map(([position, turn]) => ({ ...turn, session: s.session, position, dateText: s.dateText })),
+  );
+}
+
 const escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /**

@@ -8,9 +8,9 @@ import * as lib from "../../src/index.js";
 import { UsageLimitError } from "../longmemeval/answerers.mjs";
 import { loadAuditKey, loadConversations, parseLocomoDate, readConversation, resolveEvidence, selectQuestions } from "./dataset.mjs";
 import { ensureFiles, fileUrls, localPath } from "./download.mjs";
-import { evaluateQuestion, recallConversation, runLocomo } from "./harness.mjs";
-import { adjacentTurns, ingestConversation, recallQuery, showTurns } from "./memory.mjs";
-import { compareToBaseline, scoreTable, summarize } from "./metrics.mjs";
+import { armConversation, evaluateQuestion, recallConversation, runLocomo } from "./harness.mjs";
+import { adjacentTurns, conversationTurns, ingestConversation, recallQuery, showTurns } from "./memory.mjs";
+import { compareToBaseline, regressionGuard, scoreTable, summarize } from "./metrics.mjs";
 import { JUDGE_SYSTEM, READING_TEMPLATES, adversarialJudgePrompt, answerPrompt, formatContext, judgeLabel, judgePrompt, keywordRule } from "./prompts.mjs";
 import { supportCheck, supportNote } from "./support.mjs";
 
@@ -221,10 +221,23 @@ describe("LoCoMo harness — memory, recall, verdicts and a run", () => {
     const judged: string[] = [];
     const abstained: string[] = [];
     const row = await evaluateQuestion(c, recalled[3], { memories: 6, answerer: reader(), judge: judge(judged), abstentionJudge: model(() => "Yes.", abstained), auditKey: auditKey() });
-    expect(row).toMatchObject({ adversarial: true, label: true, keywordRule: true });
+    expect(row).toMatchObject({ adversarial: true, label: true, keywordRule: true, adversarialCorrect: true, adversarialReason: "abstained" });
     expect(row).not.toHaveProperty("labelCorrected");
     expect(judged).toHaveLength(0);
     expect(abstained[0]).toContain("unanswerable");
+  });
+
+  it("the no-model scorer reads an adversarial answer before any verdict: an empty one is the question's error and costs no judge call", async () => {
+    const c = conversation();
+    const verdicts: string[] = [];
+    const rows = await runLocomo(lib, [selectQuestions([c], { categories: [5] })[0]], { store, answerer: model(() => "  "), abstentionJudge: model(() => "yes", verdicts) }, { concurrency: 1 });
+    // The row keeps the answer the reader was paid for, beside the error.
+    expect(rows).toEqual([expect.objectContaining({ question_id: "locomo_0_qa3", error: "the answer is empty, so it cannot be scored", hypothesis: "  ", answerModels: expect.any(Array) })]);
+    expect(verdicts).toHaveLength(0);
+    // A trap answer is scored wrong by it, whatever a lenient judge says.
+    const trap = await runLocomo(lib, [selectQuestions([c], { categories: [5] })[0]], { store, answerer: model(() => "That self-care is important."), abstentionJudge: model(() => "yes") }, { concurrency: 1 });
+    expect(trap[0]).toMatchObject({ adversarialCorrect: false, adversarialReason: "answered", label: true });
+    expect(summarize(trap).adversarial.soundScorer).toMatchObject({ n: 1, correct: 0, accuracy: 0, byReason: { answered: 1 }, withJudge: { n: 1, agree: 0, scorerOnly: 0, judgeOnly: 1 } });
   });
 
   it("a question with no evidence turn is skipped in retrieval, with the reason", async () => {
@@ -253,13 +266,13 @@ describe("LoCoMo harness — memory, recall, verdicts and a run", () => {
     expect(table.map((r: { category: number | string }) => r.category)).toEqual([...[4, 1, 2, 3].filter((c) => s.scored.byCategory[c]), "1-4", 5]);
     expect(table.find((r: { category: number | string }) => r.category === 2)).toEqual({ category: 2, size: 321, judged: 1, published: 0, corrected: 1, correctPublished: 0, correctCorrected: 1 });
     expect(table.find((r: { category: number | string }) => r.category === "1-4")).toEqual({ category: "1-4", size: 1540, judged: 3, published: 0, corrected: 0.3333, correctPublished: 0, correctCorrected: 1 });
-    expect(table.at(-1)).toEqual({ category: 5, size: 446, inOverall: false, judged: 1, abstentionJudge: 1, keywordRule: 1, keywordRuleN: 1 });
+    expect(table.at(-1)).toEqual({ category: 5, size: 446, inOverall: false, judged: 1, soundScorer: 1, soundScorerN: 1, abstentionJudge: 1, keywordRule: 1, keywordRuleN: 1 });
   });
 
   it("a retrieval-only run's scoreboard has the rows and no accuracy, never a zero", () => {
     const table = scoreTable(summarize([{ question_id: "q", category: 4, adversarial: false, correctedAnswer: null, retrieval: { skipped: "no-evidence" }, shownTurns: [] }]));
     expect(table[0]).toMatchObject({ category: 4, judged: 0, published: null, corrected: null });
-    expect(table.at(-1)).toMatchObject({ category: 5, judged: 0, abstentionJudge: null, keywordRule: null });
+    expect(table.at(-1)).toMatchObject({ category: 5, judged: 0, soundScorer: null, soundScorerN: 0, abstentionJudge: null, keywordRule: null });
   });
 
   it("an unreadable verdict is that question's error, in its own words; three in a row stop the run with counts", async () => {
@@ -391,6 +404,74 @@ describe("LoCoMo support check — the thing asked of one speaker, said only by 
     expect(cmp.recallP50Ms).toEqual({ before: 7.8, after: s.recall.ms.p50 });
     const onlyFive = summarize(rows.filter((r: { category: number }) => r.category === 5));
     expect(compareToBaseline(onlyFive, before).categories.map((r: { category: number }) => r.category)).toEqual([5]);
+
+    // Category 5 by the no-model scorer: compared where both runs have it, and a fall is a regression; a baseline from before it compares nothing.
+    const scorerBefore = structuredClone(s);
+    scorerBefore.adversarial.soundScorer = { ...scorerBefore.adversarial.soundScorer, n: 446, correct: 446, accuracy: 1 };
+    const worse = structuredClone(s);
+    worse.adversarial.soundScorer = { ...worse.adversarial.soundScorer, n: 446, correct: 223, accuracy: 0.5 };
+    expect(compareToBaseline(worse, scorerBefore).categories.at(-1)).toMatchObject({ category: 5, before: { sound: 1 }, after: { sound: 0.5 }, change: { accuracy: 0, sound: -50 }, regressed: true });
+    const old = structuredClone(s);
+    delete old.adversarial.soundScorer;
+    expect(compareToBaseline(worse, old).categories.at(-1)).toMatchObject({ before: { sound: null }, change: { sound: null }, regressed: false });
+
+    // With no judge (as in the no-memory arm run unjudged), the scorer's fall is still measured and still a regression the RESULT line names.
+    const unjudged = structuredClone(worse);
+    unjudged.adversarial.abstentionJudge = { n: 0, correct: 0, accuracy: null };
+    const five = compareToBaseline(unjudged, scorerBefore).categories.at(-1);
+    expect(five).toMatchObject({ after: { judged: 0, sound: 0.5 }, regressed: true });
+    expect(regressionGuard({ categories: [five] })).toEqual({ measured: [5], regressed: [5] });
+    expect(regressionGuard({ categories: [{ ...five, after: { ...five.after, sound: null } }] })).toEqual({ measured: [], regressed: [] });
+  });
+});
+
+describe("LoCoMo arms — the whole conversation (the ceiling) and no memory (the negative control)", () => {
+  /** A store that must never be built: the two arms recall nothing. */
+  const noStore = () => {
+    throw new Error("the arm built a store");
+  };
+  const turnLines = (prompt: string) => prompt.split("\n").filter((l) => /^\[[^\]]+\] (Ana|Ben): /.test(l));
+
+  it("the full conversation is every turn the recall arm would store, in the same order and shape", async () => {
+    const c = conversation();
+    const memory = await ingestConversation(lib, c, { store });
+    expect(conversationTurns(c)).toEqual(memory.order);
+    expect(conversationTurns(c)).toHaveLength(6);
+  });
+
+  it("the full-context arm builds no memory, shows the reader every turn, and reports no retrieval and no recall time", async () => {
+    const c = conversation();
+    const prompts: string[] = [];
+    const rows = await runLocomo(lib, [c], { arm: "full-context", store: noStore, answerer: reader(prompts), judge: judge(), abstentionJudge: model(() => "yes"), auditKey: auditKey() }, { concurrency: 1 });
+    expect(rows).toHaveLength(5);
+    expect(rows.every((r: { error?: string }) => !r.error)).toBe(true);
+    for (const p of prompts) expect(turnLines(p)).toHaveLength(6);
+    expect(prompts[0]).toBe(answerPrompt(c, c.questions[0]!, conversationTurns(c)));
+    expect(rows[0]).toMatchObject({ arm: "full-context", memories: null, memoriesRecalled: null, recall: null, retrieval: { skipped: "full-context" }, shownTurnCount: 6 });
+    expect(rows[0]).not.toHaveProperty("shownTurns");
+    const s = summarize(rows);
+    expect(s.retrieval.scored).toMatchObject({ n: 0, skipped: 4, skippedBy: { "full-context": 4 }, shownAllEvidence: null });
+    expect(s.recall).toBeNull();
+    expect(s.reader.shownTurnsPerQuestion).toMatchObject({ mean: 6, max: 6 });
+    expect(s.adversarial.soundScorer).toMatchObject({ n: 1, correct: 1 });
+  });
+
+  it("the no-memory arm shows the reader no turn at all, the heading alone", async () => {
+    const c = conversation();
+    const prompts: string[] = [];
+    const rows = await runLocomo(lib, [c], { arm: "no-memory", store: noStore, answerer: reader(prompts) }, { concurrency: 1 });
+    for (const p of prompts) expect(turnLines(p)).toHaveLength(0);
+    expect(prompts[0]).toBe(answerPrompt(c, c.questions[0]!, []));
+    expect(rows[0]).toMatchObject({ arm: "no-memory", retrieval: { skipped: "no-memory" }, shownTurns: [], shownTurnCount: 0 });
+  });
+
+  it("refuses an unknown arm, and recall's own options in an arm that recalls nothing", async () => {
+    const c = conversation();
+    await expect(runLocomo(lib, [c], { arm: "oracle" }, {})).rejects.toThrow(/Unknown arm "oracle"/);
+    const [recalled] = armConversation(c, c.questions, "full-context").recalled;
+    await expect(evaluateQuestion(c, recalled, { arm: "full-context", support: true })).rejects.toThrow(/neighbours and the support check/);
+    await expect(evaluateQuestion(c, recalled, { arm: "no-memory", neighbours: 3 })).rejects.toThrow(/neighbours and the support check/);
+    expect(() => armConversation(c, c.questions, "recall")).toThrow(/not "recall"/);
   });
 });
 

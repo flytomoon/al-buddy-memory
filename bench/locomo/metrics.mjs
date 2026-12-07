@@ -5,13 +5,15 @@
  *     category with its size, against the published key and, beside it,
  *     against the audit's corrected key.
  *   - The 446 adversarial questions (category 5) on their own: by the
- *     abstention judge and by LoCoMo's keyword rule. Never in the overall.
+ *     no-model scorer (adversarial.mjs), the abstention judge and LoCoMo's
+ *     keyword rule. Never in the overall.
  *   - Retrieval, no model: whether the turns the dataset cites as evidence are
  *     in what recall returned (any@k, all@k) and in what the reader was shown.
  *   - Recall time, reader tokens per question, model ids and usage.
  */
 import { round4 } from "../lib/run-info.mjs";
 import { percentile, summarizeRecallTime } from "../longmemeval/metrics.mjs";
+import { ADVERSARIAL_SCORER_VERSION } from "./adversarial.mjs";
 import { ADVERSARIAL, CATEGORY_SIZES, SCORED_CATEGORIES } from "./dataset.mjs";
 
 export const RETRIEVAL_KS = [5, 10, 20, 50];
@@ -42,9 +44,13 @@ function retrievalSummary(rows) {
   const at = {};
   for (const k of RETRIEVAL_KS) for (const m of ["any", "all"]) at[`${m}@${k}`] = r4(mean(counted.map((r) => r.retrieval.at[`${m}@${k}`])));
   const evidence = counted.reduce((a, r) => a + r.retrieval.shown.evidence, 0);
+  // Why each uncounted row is out: no evidence turn, an arm with no recall, or a row with no retrieval (it failed first).
+  const skippedBy = {};
+  for (const r of rows) if (!r.retrieval || r.retrieval.skipped) skippedBy[r.retrieval?.skipped ?? "no-retrieval"] = (skippedBy[r.retrieval?.skipped ?? "no-retrieval"] ?? 0) + 1;
   return {
     n: counted.length,
     skipped: rows.length - counted.length,
+    skippedBy,
     at,
     shownAllEvidence: r4(mean(counted.map((r) => r.retrieval.shown.all))),
     shownEvidenceTurns: evidence ? round4(counted.reduce((a, r) => a + r.retrieval.shown.found, 0) / evidence) : null,
@@ -86,9 +92,28 @@ export function summarizeAnswers(rows) {
       category: ADVERSARIAL,
       size: CATEGORY_SIZES[ADVERSARIAL],
       questions: adversarial.length,
+      soundScorer: soundScorerSummary(adversarial),
       abstentionJudge: accuracy(adversarial, "label"),
       keywordRule: accuracy(adversarial, "keywordRule"),
     },
+  };
+}
+
+/**
+ * Category 5 by `scoreAdversarial` (`adversarialCorrect` on each row): its
+ * accuracy, how many answers each reason covers, and how often it agrees with
+ * the abstention judge where both scored the answer.
+ */
+export function soundScorerSummary(rows) {
+  const scored = rows.filter((r) => typeof r.adversarialCorrect === "boolean");
+  const byReason = {};
+  for (const r of scored) byReason[r.adversarialReason] = (byReason[r.adversarialReason] ?? 0) + 1;
+  const both = scored.filter((r) => typeof r.label === "boolean");
+  return {
+    version: ADVERSARIAL_SCORER_VERSION,
+    ...accuracy(rows, "adversarialCorrect"),
+    byReason,
+    withJudge: { n: both.length, agree: both.filter((r) => r.label === r.adversarialCorrect).length, scorerOnly: both.filter((r) => r.adversarialCorrect && !r.label).length, judgeOnly: both.filter((r) => !r.adversarialCorrect && r.label).length },
   };
 }
 
@@ -120,7 +145,8 @@ const statsOf = (xs) => (xs.length === 0 ? null : { mean: Math.round(mean(xs)), 
  * The scoreboard as rows, for the summary file: categories 1-4 by number with
  * each one's size, judged count and accuracy against the published and the
  * corrected key; the four together; and category 5 on its own row, marked as
- * outside the overall, by the abstention judge and the keyword rule.
+ * outside the overall, by the no-model scorer, the abstention judge and the
+ * keyword rule.
  */
 export function scoreTable(summary) {
   const sc = summary.scored;
@@ -134,6 +160,8 @@ export function scoreTable(summary) {
       size: adv.size,
       inOverall: false,
       judged: adv.abstentionJudge.n,
+      soundScorer: adv.soundScorer?.accuracy ?? null,
+      soundScorerN: adv.soundScorer?.n ?? 0,
       abstentionJudge: adv.abstentionJudge.accuracy,
       keywordRule: adv.keywordRule.accuracy,
       keywordRuleN: adv.keywordRule.n,
@@ -157,13 +185,21 @@ export function summarizeSupportCheck(rows) {
   return { questions: ran.length, fired: ran.filter((r) => r.supportCheck.fired).length, byCategory };
 }
 
-/** The headline number of one category in a summary: accuracy against the published and the corrected key (1-4) or the abstention judge's (5); every evidence turn shown; how many judged. */
+/**
+ * The headline number of one category in a summary: accuracy against the
+ * published and the corrected key (1-4) or the abstention judge's (5, with
+ * the no-model scorer's beside it as `sound`, null in a summary from before
+ * it); every evidence turn shown; how many judged.
+ */
 function categoryNumbers(summary, c) {
   const retrieval = summary.retrieval?.byCategory?.[c] ?? null;
   const shownAllEvidence = retrieval?.shownAllEvidence ?? null;
   if (Number(c) === ADVERSARIAL) {
     const a = summary.adversarial?.abstentionJudge;
-    return a && a.n ? { judged: a.n, accuracy: a.accuracy, corrected: null, shownAllEvidence } : retrieval ? { judged: 0, accuracy: null, corrected: null, shownAllEvidence } : null;
+    const s = summary.adversarial?.soundScorer;
+    const sound = s && s.n ? s.accuracy : null;
+    if (a && a.n) return { judged: a.n, accuracy: a.accuracy, corrected: null, sound, shownAllEvidence };
+    return sound !== null || retrieval ? { judged: 0, accuracy: null, corrected: null, sound, shownAllEvidence } : null;
   }
   const s = summary.scored?.byCategory?.[c];
   if (!s && !retrieval) return null;
@@ -175,11 +211,12 @@ export const REGRESSION_POINTS = 1;
 
 /**
  * This run beside an earlier one (its `summary`), category by category, for
- * the categories this run has: accuracy (5: the abstention judge's), the
- * corrected key's, every evidence turn shown, each with the change in points;
- * `regressed` when accuracy or the corrected key fell by more than
- * REGRESSION_POINTS. And recall p50, this run's and the earlier one's (over
- * whatever questions each ran).
+ * the categories this run has: accuracy (5: the abstention judge's, and the
+ * no-model scorer's as `sound` where both summaries have it), the corrected
+ * key's, every evidence turn shown, each with the change in points;
+ * `regressed` when accuracy, the corrected key or the scorer fell by more
+ * than REGRESSION_POINTS. And recall p50, this run's and the earlier one's
+ * (over whatever questions each ran).
  */
 export function compareToBaseline(summary, baseline) {
   const pts = (a, b) => (typeof a === "number" && typeof b === "number" ? Math.round((a - b) * 1000) / 10 : null);
@@ -189,9 +226,20 @@ export function compareToBaseline(summary, baseline) {
     if (!after) continue;
     const before = categoryNumbers(baseline, c);
     const change = { accuracy: pts(after.accuracy, before?.accuracy), corrected: pts(after.corrected, before?.corrected), shownAllEvidence: pts(after.shownAllEvidence, before?.shownAllEvidence) };
-    categories.push({ category: c, before, after, change, regressed: [change.accuracy, change.corrected].some((x) => x !== null && x < -REGRESSION_POINTS) });
+    if (c === ADVERSARIAL) change.sound = pts(after.sound, before?.sound);
+    categories.push({ category: c, before, after, change, regressed: [change.accuracy, change.corrected, change.sound ?? null].some((x) => x !== null && x < -REGRESSION_POINTS) });
   }
   return { categories, recallP50Ms: { before: baseline.recall?.ms?.p50 ?? null, after: summary.recall?.ms?.p50 ?? null } };
+}
+
+/**
+ * Which compared categories were measured in this run (they have verdicts,
+ * or, for category 5, the no-model scorer's number, which needs no judge) and
+ * which of those regressed: what a run's RESULT line reports.
+ */
+export function regressionGuard(comparison) {
+  const measured = comparison.categories.filter((r) => r.after.judged > 0 || (r.after.sound ?? null) !== null);
+  return { measured: measured.map((r) => r.category), regressed: measured.filter((r) => r.regressed).map((r) => r.category) };
 }
 
 /** Everything a results file reports about a set of rows. */
@@ -217,7 +265,7 @@ export function summarize(rows) {
       inputTokensPerQuestion: statsOf(tokens),
       inputTokensReported: tokens.length,
       promptCharsPerQuestion: statsOf(answered.map((r) => r.promptChars)),
-      shownTurnsPerQuestion: statsOf(ok.map((r) => r.shownTurns?.length ?? 0)),
+      shownTurnsPerQuestion: statsOf(ok.map((r) => r.shownTurnCount ?? r.shownTurns?.length ?? 0)),
     },
     calls: { answer: answered.length, judge: ok.filter((r) => typeof r.judgeResponse === "string").length, judgeCorrected: ok.filter((r) => typeof r.judgeCorrectedResponse === "string").length },
     models: { answer: modelCounts(ok, ["answerModels"]), judge: modelCounts(ok, ["judgeModels", "judgeCorrectedModels"]) },
