@@ -28,7 +28,7 @@ import { localPath, readLocomoManifest } from "./download.mjs";
 import { ADVERSARIAL_SCORER_DESCRIPTION, ADVERSARIAL_SCORER_VERSION } from "./adversarial.mjs";
 import { ARMS, runLocomo } from "./harness.mjs";
 import { RECALL_POOL } from "./memory.mjs";
-import { REGRESSION_POINTS, compareToBaseline, scoreTable, summarize } from "./metrics.mjs";
+import { REGRESSION_POINTS, compareToBaseline, regressionGuard, scoreTable, summarize } from "./metrics.mjs";
 import { CONTEXT_TEMPLATE_DESCRIPTION, JUDGE_SYSTEM, KEYWORD_RULE_SOURCE, PROMPTS_SHA256, PROMPTS_SOURCE, READING_TEMPLATES } from "./prompts.mjs";
 import { SUPPORT_CHECK_DESCRIPTION } from "./support.mjs";
 
@@ -84,11 +84,55 @@ const int = (name, min) => {
   return n;
 };
 
+// --- the arm and the options, checked before anything is loaded ------------------
+if (args.out !== undefined && !args.out.endsWith(".json")) fail("--out must name a .json file");
+const arm = args.arm;
+if (!ARMS.includes(arm)) fail(`--arm must be ${ARMS.join(", ")} (got ${arm})`);
+const recallArm = arm === "recall";
+if (!recallArm) {
+  // These shape recall or read its turns; an arm that shows the whole conversation or nothing has none.
+  const recallOnly = [
+    ["expand", args.expand],
+    ["strip-speakers", args["strip-speakers"]],
+    ["content-words", args["content-words"]],
+    ["neighbours", Number(args.neighbours) !== 0],
+    ["support-check", args["support-check"]],
+    ["retrieval", args.retrieval !== "hybrid"],
+    ["top-k", Number(args["top-k"]) !== 40],
+    ["recall-pool", Number(args["recall-pool"]) !== RECALL_POOL],
+  ]
+    .filter(([, on]) => on)
+    .map(([name]) => `--${name}`);
+  if (recallOnly.length) fail(`--arm ${arm} shows no recall, so ${recallOnly.join(", ")} cannot apply; leave ${recallOnly.length === 1 ? "it" : "them"} off.`);
+  if (args.answerer === "none") fail(`--arm ${arm} measures the reader, so it needs an answerer (got --answerer none).`);
+}
+if (!["hybrid", "keyword"].includes(args.retrieval)) fail(`--retrieval must be hybrid or keyword (got ${args.retrieval})`);
+if (!READING_TEMPLATES[args.reading]) fail(`--reading must be ${Object.keys(READING_TEMPLATES).join(" or ")} (got ${args.reading})`);
+const topK = int("top-k", 1);
+const neighbours = int("neighbours", 0);
+if (neighbours > topK) fail(`--neighbours must be at most --top-k (${topK}); got ${neighbours}`);
+const recallPool = int("recall-pool", 1);
+const concurrency = int("concurrency", 1);
+const waitOnLimitMinutes = int("wait-on-limit", 0);
+// An earlier run's summary to set this one beside, category by category; read before anything runs, so a bad path costs nothing.
+let baseline = null;
+if (args.baseline !== undefined) {
+  try {
+    const file = JSON.parse(readFileSync(args.baseline, "utf8"));
+    if (!file?.summary?.scored || !file.summary.adversarial) throw new Error("it holds no LoCoMo summary");
+    // A run from before the arms existed was a recall run.
+    const baselineArm = file.settings?.arm ?? "recall";
+    if (baselineArm !== arm) throw new Error(`it is a ${baselineArm} run and this is a ${arm} run; compare runs of the same arm`);
+    baseline = { path: args.baseline, commit: file.commit ?? null, settings: file.settings ?? null, summary: file.summary };
+  } catch (e) {
+    fail(`--baseline ${args.baseline}: ${e.message}`);
+  }
+}
+
 // --- the library, as built -------------------------------------------------
 const distEntry = join(REPO_ROOT, "dist", "index.js");
 if (!existsSync(distEntry)) fail("dist/ is missing: run `npm run build` first (the benchmark measures the built package).");
 const lib = await import(pathToFileURL(distEntry).href);
-if (args.out !== undefined && !args.out.endsWith(".json")) fail("--out must name a .json file");
 
 // --- the data and the audit key, checked against their pins ----------------
 const manifest = readLocomoManifest();
@@ -121,35 +165,7 @@ try {
 const questions = selected.flatMap((c) => c.questions);
 if (questions.length === 0) fail("No questions selected.");
 
-// --- the arm, retrieval, reader and judges --------------------------------------
-const arm = args.arm;
-if (!ARMS.includes(arm)) fail(`--arm must be ${ARMS.join(", ")} (got ${arm})`);
-const recallArm = arm === "recall";
-if (!recallArm) {
-  // These shape recall or read its turns; an arm that shows the whole conversation or nothing has none.
-  const recallOnly = [["expand", args.expand], ["strip-speakers", args["strip-speakers"]], ["content-words", args["content-words"]], ["neighbours", Number(args.neighbours) !== 0], ["support-check", args["support-check"]]].filter(([, on]) => on).map(([name]) => `--${name}`);
-  if (recallOnly.length) fail(`--arm ${arm} shows no recall, so ${recallOnly.join(", ")} cannot apply; leave ${recallOnly.length === 1 ? "it" : "them"} off.`);
-  if (args.answerer === "none") fail(`--arm ${arm} measures the reader, so it needs an answerer (got --answerer none).`);
-}
-if (!["hybrid", "keyword"].includes(args.retrieval)) fail(`--retrieval must be hybrid or keyword (got ${args.retrieval})`);
-if (!READING_TEMPLATES[args.reading]) fail(`--reading must be ${Object.keys(READING_TEMPLATES).join(" or ")} (got ${args.reading})`);
-const topK = int("top-k", 1);
-const neighbours = int("neighbours", 0);
-if (neighbours > topK) fail(`--neighbours must be at most --top-k (${topK}); got ${neighbours}`);
-const recallPool = int("recall-pool", 1);
-// An earlier run's summary to set this one beside, category by category; read before anything runs, so a bad path costs nothing.
-let baseline = null;
-if (args.baseline !== undefined) {
-  try {
-    const file = JSON.parse(readFileSync(args.baseline, "utf8"));
-    if (!file?.summary?.scored || !file.summary.adversarial) throw new Error("it holds no LoCoMo summary");
-    baseline = { path: args.baseline, commit: file.commit ?? null, settings: file.settings ?? null, summary: file.summary };
-  } catch (e) {
-    fail(`--baseline ${args.baseline}: ${e.message}`);
-  }
-}
-const concurrency = int("concurrency", 1);
-const waitOnLimitMinutes = int("wait-on-limit", 0);
+// --- retrieval, reader and judges ------------------------------------------------
 const embedder = recallArm && args.retrieval === "hybrid" ? new lib.LocalEmbedder() : undefined;
 if (embedder) {
   try {
@@ -404,9 +420,9 @@ if (comparison) {
   console.log(`  recall p50: ${comparison.recallP50Ms.before ?? "—"} ms → ${comparison.recallP50Ms.after ?? "—"} ms (each over the questions its run asked)`);
   const ran = new Set(comparison.categories.map((r) => r.category));
   const unrun = [2, 4].filter((c) => !ran.has(c));
-  const regressed = comparison.categories.filter((r) => r.regressed && r.after.judged > 0).map((r) => r.category);
-  const guard = !comparison.categories.some((r) => r.after.judged > 0) ? "no answer judged, so no accuracy compared" : regressed.length ?`categories ${regressed.join(", ")} fell by more than ${REGRESSION_POINTS} point` : `no category run fell by more than ${REGRESSION_POINTS} point`;
-  comparisonLine = `${comparison.categories.filter((r) => r.after.judged > 0 || r.after.shownAllEvidence !== null).map(compareLine).join("; ")}; recall p50 ${comparison.recallP50Ms.before ?? "—"} → ${comparison.recallP50Ms.after ?? "—"} ms; ${guard}${unrun.length ? ` (categories ${unrun.join(" and ")} not run)` : ""}`;
+  const { measured, regressed } = regressionGuard(comparison);
+  const guard = measured.length === 0 ? "no answer judged or scored, so no accuracy compared" : regressed.length ? `categories ${regressed.join(", ")} fell by more than ${REGRESSION_POINTS} point` : `no category run fell by more than ${REGRESSION_POINTS} point`;
+  comparisonLine = `${comparison.categories.filter((r) => measured.includes(r.category) || r.after.shownAllEvidence !== null).map(compareLine).join("; ")}; recall p50 ${comparison.recallP50Ms.before ?? "—"} → ${comparison.recallP50Ms.after ?? "—"} ms; ${guard}${unrun.length ? ` (categories ${unrun.join(" and ")} not run)` : ""}`;
 }
 if (summary.errors) console.log(`${summary.errors} question(s) failed and are not in any number; see "error" in the result file. Run the same command with --resume to retry just those (progress: ${progressPath}).`);
 const retrievalLine = recallArm ? `every evidence turn shown for ${pct(rs.shownAllEvidence)} of ${rs.n} scored questions` : `no recall, ${settings.shown} shown`;

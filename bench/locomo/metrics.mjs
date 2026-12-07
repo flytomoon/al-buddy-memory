@@ -44,9 +44,13 @@ function retrievalSummary(rows) {
   const at = {};
   for (const k of RETRIEVAL_KS) for (const m of ["any", "all"]) at[`${m}@${k}`] = r4(mean(counted.map((r) => r.retrieval.at[`${m}@${k}`])));
   const evidence = counted.reduce((a, r) => a + r.retrieval.shown.evidence, 0);
+  // Why each uncounted row is out: no evidence turn, an arm with no recall, or a row with no retrieval (it failed first).
+  const skippedBy = {};
+  for (const r of rows) if (!r.retrieval || r.retrieval.skipped) skippedBy[r.retrieval?.skipped ?? "no-retrieval"] = (skippedBy[r.retrieval?.skipped ?? "no-retrieval"] ?? 0) + 1;
   return {
     n: counted.length,
     skipped: rows.length - counted.length,
+    skippedBy,
     at,
     shownAllEvidence: r4(mean(counted.map((r) => r.retrieval.shown.all))),
     shownEvidenceTurns: evidence ? round4(counted.reduce((a, r) => a + r.retrieval.shown.found, 0) / evidence) : null,
@@ -226,6 +230,16 @@ export function compareToBaseline(summary, baseline) {
     categories.push({ category: c, before, after, change, regressed: [change.accuracy, change.corrected, change.sound ?? null].some((x) => x !== null && x < -REGRESSION_POINTS) });
   }
   return { categories, recallP50Ms: { before: baseline.recall?.ms?.p50 ?? null, after: summary.recall?.ms?.p50 ?? null } };
+}
+
+/**
+ * Which compared categories were measured in this run (they have verdicts,
+ * or, for category 5, the no-model scorer's number, which needs no judge) and
+ * which of those regressed: what a run's RESULT line reports.
+ */
+export function regressionGuard(comparison) {
+  const measured = comparison.categories.filter((r) => r.after.judged > 0 || (r.after.sound ?? null) !== null);
+  return { measured: measured.map((r) => r.category), regressed: measured.filter((r) => r.regressed).map((r) => r.category) };
 }
 
 /** Everything a results file reports about a set of rows. */

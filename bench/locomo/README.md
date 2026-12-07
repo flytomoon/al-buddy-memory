@@ -120,6 +120,8 @@ person asked about. Each answer is graded three ways:
   mentioned.") or rejects the premise. Rejecting the premise means negating the person the
   question names ("Audrey, not Andrew, saw the flyer.", "Tim never signed with a team."),
   negating a word of the question ("…painting, not writing."), or saying the names are mixed up.
+  A sentence that negates something the person did counts only when what follows is short or about
+  the question: "Ana never stopped painting", asked what Ana wrote, is an answer, not a rejection.
   It is wrong when it leads with an answer, however vague, whatever follows ("Luna. That was John's
   cousin's dog, though."). It is also wrong when it gives the trap before taking it back ("40
   points (it was John, not Tim)"), hedges an answer ("Peaceful, though not explicitly stated"), or
@@ -158,8 +160,11 @@ The tests in [`locomo.test.ts`](locomo.test.ts) pin each copied prompt by SHA-25
   mentioned".
 
 Both arms refuse the recall options (`--expand`, `--strip-speakers`, `--content-words`,
-`--neighbours`, `--support-check`) and `--answerer none`. Their rows carry `arm` and
-`retrieval: { skipped: "<arm>" }`, and no recall time. A full-context row gives
+`--neighbours`, `--support-check`, and `--retrieval`, `--top-k` or `--recall-pool` set to
+anything but the default) and `--answerer none`. `--baseline` refuses a run of another arm (a
+run from before the arms is a recall run). Their rows carry `arm` and
+`retrieval: { skipped: "<arm>" }`, and no recall time; the retrieval summary counts them under
+`skippedBy`. A full-context row gives
 `shownTurnCount` instead of the list of every turn's id. Results are named
 `<date>-locomo-full-context[-full].json` and `<date>-locomo-no-memory[-full].json`. Each arm costs
 the same number of model calls as a recall run.
@@ -174,12 +179,16 @@ node bench/locomo/rescore.mjs <results folder>/2026-11-18-locomo.json
 result file with the no-model scorer. That includes files written before the scorer existed. It
 also recounts categories 1 to 4 from the rows' own verdicts and checks the counts against the
 file's summary, so a published number is confirmed from its rows. It reads the pinned dataset for
-each conversation's speakers, and refuses a dataset whose SHA-256 is not the one the run used. It
-writes `<name>.rescore.json` beside the file (or `--out`) and never overwrites one. That file holds
-each answer's verdict and reason, and every question where the scorer and the run's abstention
-judge disagree, with the sentence the scorer read. A row the run failed is listed as skipped, with
-its error. An answer that cannot be scored is listed with why, and three in a row stop it. It
-prints attempted against scored, and its last line is `RESULT: …`.
+each question's text, trap and speakers, and refuses a dataset whose SHA-256 is not the one the
+run used (a file that does not record one gets a warning). A row whose question or trap differs
+from the dataset's is an error, not a verdict. It writes `<name>.rescore.json` beside the file (or
+`--out`) and never overwrites one, even one written while it ran. That file holds each answer's
+verdict and reason, and every question where the scorer and the run's abstention judge disagree,
+with the sentence the scorer read. A row the run failed or never answered is listed as skipped,
+with why. An answer that cannot be scored is listed with why, and three in a row stop it; the rows
+it then never reached are counted (`notReached`). It prints attempted against scored, and its
+last line is `RESULT: …`. It exits 2 when it stopped early, 3 when the recount differs from the
+file's summary, and 1 when it could not run or scored nothing.
 
 ## What a result reports
 

@@ -10,7 +10,7 @@ import { loadAuditKey, loadConversations, parseLocomoDate, readConversation, res
 import { ensureFiles, fileUrls, localPath } from "./download.mjs";
 import { armConversation, evaluateQuestion, recallConversation, runLocomo } from "./harness.mjs";
 import { adjacentTurns, conversationTurns, ingestConversation, recallQuery, showTurns } from "./memory.mjs";
-import { compareToBaseline, scoreTable, summarize } from "./metrics.mjs";
+import { compareToBaseline, regressionGuard, scoreTable, summarize } from "./metrics.mjs";
 import { JUDGE_SYSTEM, READING_TEMPLATES, adversarialJudgePrompt, answerPrompt, formatContext, judgeLabel, judgePrompt, keywordRule } from "./prompts.mjs";
 import { supportCheck, supportNote } from "./support.mjs";
 
@@ -231,7 +231,8 @@ describe("LoCoMo harness — memory, recall, verdicts and a run", () => {
     const c = conversation();
     const verdicts: string[] = [];
     const rows = await runLocomo(lib, [selectQuestions([c], { categories: [5] })[0]], { store, answerer: model(() => "  "), abstentionJudge: model(() => "yes", verdicts) }, { concurrency: 1 });
-    expect(rows).toEqual([expect.objectContaining({ question_id: "locomo_0_qa3", error: "the answer is empty, so it cannot be scored" })]);
+    // The row keeps the answer the reader was paid for, beside the error.
+    expect(rows).toEqual([expect.objectContaining({ question_id: "locomo_0_qa3", error: "the answer is empty, so it cannot be scored", hypothesis: "  ", answerModels: expect.any(Array) })]);
     expect(verdicts).toHaveLength(0);
     // A trap answer is scored wrong by it, whatever a lenient judge says.
     const trap = await runLocomo(lib, [selectQuestions([c], { categories: [5] })[0]], { store, answerer: model(() => "That self-care is important."), abstentionJudge: model(() => "yes") }, { concurrency: 1 });
@@ -413,6 +414,14 @@ describe("LoCoMo support check — the thing asked of one speaker, said only by 
     const old = structuredClone(s);
     delete old.adversarial.soundScorer;
     expect(compareToBaseline(worse, old).categories.at(-1)).toMatchObject({ before: { sound: null }, change: { sound: null }, regressed: false });
+
+    // With no judge (as in the no-memory arm run unjudged), the scorer's fall is still measured and still a regression the RESULT line names.
+    const unjudged = structuredClone(worse);
+    unjudged.adversarial.abstentionJudge = { n: 0, correct: 0, accuracy: null };
+    const five = compareToBaseline(unjudged, scorerBefore).categories.at(-1);
+    expect(five).toMatchObject({ after: { judged: 0, sound: 0.5 }, regressed: true });
+    expect(regressionGuard({ categories: [five] })).toEqual({ measured: [5], regressed: [5] });
+    expect(regressionGuard({ categories: [{ ...five, after: { ...five.after, sound: null } }] })).toEqual({ measured: [], regressed: [] });
   });
 });
 
@@ -441,7 +450,7 @@ describe("LoCoMo arms — the whole conversation (the ceiling) and no memory (th
     expect(rows[0]).toMatchObject({ arm: "full-context", memories: null, memoriesRecalled: null, recall: null, retrieval: { skipped: "full-context" }, shownTurnCount: 6 });
     expect(rows[0]).not.toHaveProperty("shownTurns");
     const s = summarize(rows);
-    expect(s.retrieval.scored).toMatchObject({ n: 0, skipped: 4, shownAllEvidence: null });
+    expect(s.retrieval.scored).toMatchObject({ n: 0, skipped: 4, skippedBy: { "full-context": 4 }, shownAllEvidence: null });
     expect(s.recall).toBeNull();
     expect(s.reader.shownTurnsPerQuestion).toMatchObject({ mean: 6, max: 6 });
     expect(s.adversarial.soundScorer).toMatchObject({ n: 1, correct: 1 });

@@ -138,7 +138,14 @@ export async function evaluateQuestion(conversation, recalled, { memories, arm =
     });
     if (question.adversarial) {
       // First, so an answer it cannot score (an empty one) costs no verdict call.
-      const sound = scoreAdversarial(answer.text, { question: question.question, speakers: conversation.speakers, adversarialAnswer: question.adversarialAnswer });
+      // The row keeps the answer it paid for, with the error beside it.
+      let sound;
+      try {
+        sound = scoreAdversarial(answer.text, { question: question.question, speakers: conversation.speakers, adversarialAnswer: question.adversarialAnswer });
+      } catch (e) {
+        Object.assign(row, { error: String(e?.message ?? e), ms: Date.now() - started });
+        return row;
+      }
       Object.assign(row, { adversarialCorrect: sound.correct, adversarialReason: sound.reason, ...(sound.ledWithTrap ? { adversarialLedWithTrap: true } : {}) });
       row.keywordRule = keywordRule(answer.text);
       if (abstentionJudge) {
@@ -194,7 +201,7 @@ export async function runLocomo(lib, conversations, options, { concurrency = 4, 
     try {
       built = arm === "recall" ? await recallConversation(lib, conversation, todo, options) : armConversation(conversation, todo, arm);
     } catch (e) {
-      const why = `building the memory of ${conversation.sampleId} failed: ${e?.message ?? e}`;
+      const why = `${arm === "recall" ? "building the memory of" : `showing the ${arm} arm of`} ${conversation.sampleId} failed: ${e?.message ?? e}`;
       for (const q of todo) {
         if (stop) break;
         await record({ ...baseRow(q, options.auditKey), error: why });

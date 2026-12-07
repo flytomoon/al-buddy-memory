@@ -53,17 +53,25 @@
  */
 import { contentTerms, namesSpeaker } from "./support.mjs";
 
-export const ADVERSARIAL_SCORER_VERSION = "leads-with-abstention-or-rejection/1";
+export const ADVERSARIAL_SCORER_VERSION = "leads-with-abstention-or-rejection/2";
 
 export const ADVERSARIAL_SCORER_DESCRIPTION =
-  "bench/locomo/adversarial.mjs scoreAdversarial, no model call: right when the answer's first sentence (and any final answer it writes: an \"Answer:\" line, or a bold line it ends with) says the thing is not mentioned/stated/known, or says the question has the wrong person or thing (negates the speaker it names or a word of the question, or says the names are mixed up), with neither the trap nor a hedged answer (\"X, though …\") before that, and no guess (\"but probably …\") in that sentence or the next; wrong when it leads with any answer";
+  "bench/locomo/adversarial.mjs scoreAdversarial, no model call: right when the answer's first sentence (and any final answer it writes: an \"Answer:\" line, or a bold line it ends with) says the thing is not mentioned/stated/known, or says the question has the wrong person or thing (negates the speaker it names, a denial of what they did counting only when the rest of its clause is short or about the question; negates a word of the question; or says the names are mixed up), with neither the trap nor a hedged answer (\"X, though …\") before that, and no guess (\"but probably …\") in that sentence or the next; wrong when it leads with any answer";
 
 const NEGATION = String.raw`(?:\bnot\b|\bnever\b|\bnothing\b|\bnone\b|\bneither\b|\bnor\b|n['’]t\b|\bcannot\b|\bno\b(?![,!])|\bnowhere\b)`;
-// What a statement of absence says is missing: that it was mentioned, said, recorded, known….
+const NEG_AUX = String.raw`(?:do(?:es)?\s+not|did\s+not|don['’]t|doesn['’]t|didn['’]t|never|is\s+not|isn['’]t|are\s+not|aren['’]t|was\s+not|wasn['’]t|cannot|can['’]t|has\s+not|hasn['’]t|have\s+not|haven['’]t)`;
+// Words that only ever say a thing is missing from the record ("not mentioned", "no information", "not specified"), after any negation.
 const ABSENT =
-  String.raw`(?:mention|\bstate|stating|\bsay|\bsaid|discuss|specif|record|indicat|\bshow|\bname|describ|includ|contain|provid|refer|reveal|clarif|detail|evidence|information|\binfo\b|indication|\bdata\b|\btalk|bring|brought|come up|came up|\bnote|known|\bknow\b|\bclear\b|available|given|\bfound\b|\bfind\b|appear|support|confirm|explain|identif|establish|\btell\b|\btold\b|determin|answer|address|cover|attribut|recount|report|\bin\s+(?:the|these|those|any|our|their|his|her|this)\s+(?:memor|conversation|record|context|chat|messages))`;
+  String.raw`(?:mention|\bstat(?:e|es|ed|ing)\b|discuss|specif|\brecord|indicat|reveal|clarif|\bdetail|evidence|information|\binfo\b|indication|\bdata\b|come up|came up|\bknown\b|\bclear\b|available|confirm|establish|determin|\bin\s+(?:the|these|those|any|our|their|his|her|this)\s+(?:memor|conversation|record|context|chat|messages))`;
+// Words a person's own sentence also negates ("She never said goodbye", "He didn't show up"): they say something is missing only when the record is what does not say it.
+const RECORD_VERB = String.raw`(?:say|says|said|tell|tells|told|know|show|shows|shown|name|names|named|describ\w*|includ\w*|contain\w*|provid\w*|talk\w*|refer\w*|cover\w*|appear\w*|support\w*|identif\w*|attribut\w*|give|gives|given|note|notes|noted|list|lists|listed|answer\w*|explain\w*|suggest\w*)`;
+const RECORD_SUBJECT = String.raw`(?:memor\w*|conversation\w*|records?|chats?|context|transcripts?|messages?|text|it|they|that|this|anything|anyone|nobody|no\s+one)`;
 const ABSTAIN_PATTERNS = [
   new RegExp(String.raw`${NEGATION}[^.;:!?\n]{0,50}?${ABSENT}`, "iu"),
+  // "The memories don't say", "It isn't named", "Not said.", "Nothing in the memories shows…".
+  new RegExp(String.raw`\b${RECORD_SUBJECT}\s+(?:(?:really|actually|ever|specifically|explicitly|directly)\s+)?${NEG_AUX}\s+(?:(?:really|actually|ever|specifically|explicitly|directly|been|be)\s+)*${RECORD_VERB}\b`, "iu"),
+  new RegExp(String.raw`^(?:it\s+(?:is|was)\s+)?(?:not|never)\s+(?:(?:explicitly|specifically|directly|clearly)\s+)?${RECORD_VERB}\b`, "iu"),
+  new RegExp(String.raw`\bnothing\b[^.;:!?\n]{0,40}?\b${RECORD_VERB}\b`, "iu"),
   // "The memories mention no dance class", "says nothing about".
   /\b(?:mention|say|said|show|record|name|list|give|gave|contain|include|describe|reference|indicate|cover|discuss)\w*\s+(?:no|nothing|none|neither)\b/iu,
   // "Memory has no chef giving advice", "The conversation holds nothing about…".
@@ -103,19 +111,62 @@ export function askedPerson(question, speakers) {
   return named.length === 1 ? named[0] : null;
 }
 
-/** Patterns that negate `person` ("not Jon", "Tim never…", "Deborah has no…", "rather than Melanie"). The name may be shortened as in `namesSpeaker` ("Deb"). */
-function rejectionPatterns(person) {
-  const name = String.raw`(?<![\p{L}\p{N}])(?:${escapeRegExp(person)}|${escapeRegExp(person.slice(0, 3))}\p{L}*)(?:['’]s?)?(?![\p{L}\p{N}])`;
+/**
+ * The ways `question` writes `person`: the name, and any capitalised word of
+ * three or more letters in the question that the name begins with ("Deb" for
+ * Deborah), as `namesSpeaker` reads it. Only these exact words: "And" is not
+ * Andrew unless the question wrote it.
+ */
+function nameForms(question, person) {
+  const short = (question.match(/(?<![\p{L}\p{N}])\p{Lu}\p{Ll}{2,}(?![\p{L}\p{N}])/gu) ?? []).filter((w) => w.length < person.length && person.startsWith(w));
+  return [...new Set([person, ...short])];
+}
+
+/**
+ * Patterns that negate `person` ("not Jon", "Tim never…", "Deborah has no…",
+ * "rather than Melanie"). A denial of what the person did ("Tim never…")
+ * rejects the premise only when what follows it is short or about the
+ * question (`clause: true`, checked by `denialHolds`): "Tim never signed with
+ * a team" asked which team Tim signed with does; "Ana never stopped painting"
+ * asked what Ana wrote does not.
+ */
+function rejectionPatterns(question, person) {
+  const name = String.raw`(?<![\p{L}\p{N}])(?:${nameForms(question, person).map(escapeRegExp).join("|")})(?:['’]s?)?(?![\p{L}\p{N}])`;
   return [
-    new RegExp(String.raw`\bnot\s+(?:(?:by|to|for|from|of|with|about|even|just|only)\s+)?${name}`, "iu"),
-    new RegExp(
-      String.raw`${name}\s+(?:(?:himself|herself|themselves|also|actually|ever|really|personally)\s+)?(?:did\s+not|didn['’]t|does\s+not|doesn['’]t|do\s+not|don['’]t|never|is\s+not|isn['’]t|was\s+not|wasn['’]t|has\s+not|hasn['’]t|had\s+not|hadn['’]t|have\s+not|haven['’]t|cannot|can['’]t|(?:has|had|have|owns?|owned|gets?|got)\s+no\b)`,
-      "iu",
-    ),
-    new RegExp(String.raw`${name}\s+\w+\s+(?:nothing|nobody|no\s+one)\b`, "iu"),
-    new RegExp(String.raw`\b(?:rather\s+than|instead\s+of)\s+${name}`, "iu"),
-    new RegExp(String.raw`\bnothing\b[^.!?\n]{0,40}?${name}`, "iu"),
+    { re: new RegExp(String.raw`\bnot\s+(?:(?:by|to|for|from|of|with|about|even|just|only)\s+)?${name}`, "iu"), clause: false },
+    {
+      re: new RegExp(
+        String.raw`${name}\s+(?:(?:himself|herself|themselves|also|actually|ever|really|personally)\s+)?(?:did\s+not|didn['’]t|does\s+not|doesn['’]t|do\s+not|don['’]t|never|is\s+not|isn['’]t|was\s+not|wasn['’]t|has\s+not|hasn['’]t|had\s+not|hadn['’]t|have\s+not|haven['’]t|cannot|can['’]t|(?:has|had|have|owns?|owned|gets?|got)\s+no\b)`,
+        "iu",
+      ),
+      clause: true,
+    },
+    { re: new RegExp(String.raw`${name}\s+\w+\s+(?:nothing|nobody|no\s+one)\b`, "iu"), clause: true },
+    { re: new RegExp(String.raw`\b(?:rather\s+than|instead\s+of)\s+${name}`, "iu"), clause: false },
+    { re: new RegExp(String.raw`\bnothing\b[^.!?\n]{0,40}?${name}`, "iu"), clause: false },
   ];
+}
+
+// Words a denial's clause holds that say nothing of what was done ("hasn't been there yet").
+const CLAUSE_FILLER = new Set(["yet", "alrea", "again", "reall", "actua", "even", "befor", "there", "anyth", "anyon", "anywh", "any", "one", "perso"]);
+
+/** The initials of each run of two or more capitalised words in `question` ("nyc" for New York City). */
+function initialisms(question) {
+  return new Set((question.match(/\p{Lu}\p{Ll}+(?:\s+\p{Lu}\p{Ll}+)+/gu) ?? []).map((run) => run.split(/\s+/).map((w) => w[0]).join("").toLowerCase()));
+}
+
+/**
+ * Whether a denial ending at `end` in `segment` is about the question: the
+ * rest of its clause (to the next . , ; : ! ? or bracket) holds at most one
+ * content word that is not a speaker's name or filler ("yet"), or a word of
+ * the question ("open" for "opened", "NYC" for New York City).
+ */
+function denialHolds(segment, end, ctx) {
+  const clause = segment.slice(end).split(/[.,;:!?()\n]/u)[0];
+  const terms = contentTerms(clause).filter((t) => !ctx.nameStems.has(t) && !CLAUSE_FILLER.has(t));
+  if (terms.length <= 1) return true;
+  const acronyms = initialisms(ctx.question);
+  return terms.some((t) => acronyms.has(t) || [...ctx.questionTerms].some((q) => Math.min(t.length, q.length) >= 3 && (t.startsWith(q) || q.startsWith(t))));
 }
 
 /**
@@ -129,10 +180,10 @@ function plain(text) {
     .trim();
 }
 
-/** Sentences, split at . ! ? before a capital, digit, quote or bracket, and at line breaks. */
+/** Sentences, split at . ! ? before a capital, digit, quote or bracket (not after "Dr.", "e.g." and the like), and at line breaks. */
 export function sentences(text) {
   return plain(text)
-    .split(/(?<=[.!?…])["'”’)]?\s+(?=["'“‘(\[]?[\p{Lu}\p{N}])|\n+/u)
+    .split(/(?<!(?:^|[^\p{L}])(?:Dr|Mr|Mrs|Ms|St|Mt|Jr|Sr|vs|e\.g|i\.e)\.)(?<=[.!?…])["'”’)]?\s+(?=["'“‘(\[]?[\p{Lu}\p{N}])|\n+/u)
     .map((s) => s.trim())
     .filter(Boolean);
 }
@@ -153,16 +204,17 @@ export function answerSegments(response) {
 }
 
 /** The earliest place `segment` abstains or rejects the premise: `{ reason, index }`, or null. */
-function firstVerdict(segment, { person, questionTerms }) {
+function firstVerdict(segment, ctx) {
+  const { questionTerms } = ctx;
   const found = [];
   for (const p of ABSTAIN_PATTERNS) {
     const m = p.exec(segment);
     if (m) found.push({ reason: "abstained", index: m.index });
   }
-  const rejections = [SWAPPED, PRONOUN_DENIAL, ...(person ? rejectionPatterns(person) : [])];
-  for (const p of rejections) {
-    const m = p.exec(segment);
-    if (m) found.push({ reason: "premise-rejected", index: m.index });
+  const rejections = [{ re: SWAPPED, clause: false }, { re: PRONOUN_DENIAL, clause: true }, ...(ctx.person ? rejectionPatterns(ctx.question, ctx.person) : [])];
+  for (const { re, clause } of rejections) {
+    const m = re.exec(segment);
+    if (m && (!clause || denialHolds(segment, m.index + m[0].length, ctx))) found.push({ reason: "premise-rejected", index: m.index });
   }
   // "…painting, not writing": "not" before a word of the question.
   for (const m of segment.matchAll(/\bnot\s+(?:(?:a|an|the|any|in|at|on|about|by|to|for|from|with|his|her|their)\s+)?([\p{L}\p{N}'’-]+)/giu)) {
@@ -210,14 +262,16 @@ const guesses = (segment) => GUESS_PATTERNS.some((p) => p.test(segment));
  * `adversarialAnswer` the dataset's trap. An empty answer throws: it is a
  * failed question, not a wrong answer.
  */
-export function scoreAdversarial(response, { question, speakers, adversarialAnswer = null }) {
+export function scoreAdversarial(response, { question, speakers, adversarialAnswer }) {
   if (typeof response !== "string" || response.trim() === "") throw new Error("the answer is empty, so it cannot be scored");
   if (typeof question !== "string" || question.trim() === "") throw new Error("scoreAdversarial needs the question's text");
+  // Without the trap, an answer that gives it and then takes it back would score right.
+  if (typeof adversarialAnswer !== "string" || adversarialAnswer.trim() === "") throw new Error("scoreAdversarial needs the question's adversarial_answer (the trap)");
   const person = askedPerson(question, speakers);
   const nameStems = new Set((speakers ?? []).flatMap((s) => String(s).split(/\s+/)).map(stem));
   const questionTerms = new Set(contentTerms(question).filter((t) => !nameStems.has(t)));
-  const trapTerms = new Set(contentTerms(adversarialAnswer ?? "").filter((t) => !nameStems.has(t) && !questionTerms.has(t) && !BOILERPLATE.has(t)));
-  const ctx = { person, nameStems, questionTerms, trapTerms };
+  const trapTerms = new Set(contentTerms(adversarialAnswer).filter((t) => !nameStems.has(t) && !questionTerms.has(t) && !BOILERPLATE.has(t)));
+  const ctx = { question, person, nameStems, questionTerms, trapTerms };
   const { lead, next, finalAnswer } = answerSegments(response);
   const base = { person, lead, finalAnswer };
   const first = judgeSegment(lead, ctx);

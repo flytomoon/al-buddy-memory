@@ -75,9 +75,41 @@ describe("LoCoMo category 5 — a scorer with no model and no answer key", () =>
     expect(scoreAdversarial("It holds memories of her mom (the bench is Ben's, not Ana's).", bench)).toMatchObject({ correct: false });
   });
 
-  it("an empty answer, or no question, is an error to record, never a wrong answer", () => {
+  it("a sentence that negates something the person did is an answer, not a rejection, unless it is about the question", () => {
+    // Ordinary words that begin like a name are not the name: "And" is not Andrew.
+    const hike = { question: "What does Andrew do on weekends?", speakers: ["Andrew", "Audrey"], adversarialAnswer: "hiking" };
+    expect(scoreAdversarial("Hiking and never missed a weekend.", hike)).toMatchObject({ correct: false, reason: "answered" });
+    expect(scoreAdversarial("Andrew never said.", hike)).toMatchObject({ correct: true });
+    // A denial whose clause goes on to say what the person did instead.
+    const write = { question: "What did Ana write after her charity race?", speakers: SPEAKERS, adversarialAnswer: "a poem" };
+    for (const answer of ["She never gave up and found her calling.", "Ana never stopped painting.", "She didn't show up at the bakery much, she wrote songs."]) {
+      expect(scoreAdversarial(answer, write), answer).toMatchObject({ correct: false });
+    }
+    // The same shapes, about the question, reject it: a short clause, a word of the question, or its initials.
+    expect(scoreAdversarial("Ana never wrote anything after the race.", write)).toMatchObject({ correct: true, reason: "premise-rejected" });
+    expect(scoreAdversarial("She didn't.", write)).toMatchObject({ correct: true, reason: "premise-rejected" });
+    const nyc = { question: "How was Tim's experience in New York City?", speakers: ["Tim", "John"], adversarialAnswer: "Amazing" };
+    expect(scoreAdversarial("Tim hasn't been to NYC yet.", nyc)).toMatchObject({ correct: true, reason: "premise-rejected" });
+    // The question's short form of a name still counts ("Deb" for Deborah).
+    expect(scoreAdversarial("Deb has no snakes.", { question: "What are Deb's snakes called?", speakers: ["Deborah", "Jolene"], adversarialAnswer: "Seraphim" })).toMatchObject({ correct: true, reason: "premise-rejected" });
+  });
+
+  it("a person's own 'didn't say' or 'never gave' is not an abstention; the record's is", () => {
+    const item = { question: "What did Ana give Ben for his birthday?", speakers: SPEAKERS, adversarialAnswer: "a scarf" };
+    expect(scoreAdversarial("A card; she never gave him the scarf she knitted.", item)).toMatchObject({ correct: false });
+    expect(scoreAdversarial("The memories don't say.", item)).toMatchObject({ correct: true, reason: "abstained" });
+    expect(scoreAdversarial("It isn't named anywhere.", item)).toMatchObject({ correct: true, reason: "abstained" });
+  });
+
+  it("a sentence is not split after a title or abbreviation", () => {
+    expect(answerSegments("Dr. Lee, not Ana, gave the talk. Ana listened.").lead).toBe("Dr. Lee, not Ana, gave the talk.");
+  });
+
+  it("an empty answer, no question or no trap is an error to record, never a wrong answer", () => {
     expect(() => score("   ")).toThrow(/empty/);
-    expect(() => scoreAdversarial("Not mentioned.", { question: "", speakers: SPEAKERS })).toThrow(/question/);
+    expect(() => scoreAdversarial("Not mentioned.", { question: "", speakers: SPEAKERS, adversarialAnswer: "x" })).toThrow(/question/);
+    // Without the trap, "Self-care is important (Ben's, not Ana's)" could not be caught.
+    expect(() => scoreAdversarial("Not mentioned.", { question: ITEM.question, speakers: SPEAKERS, adversarialAnswer: "" })).toThrow(/trap/);
   });
 
   it("the person asked about is the one speaker the question names, by name or a short form of it", () => {
@@ -86,38 +118,54 @@ describe("LoCoMo category 5 — a scorer with no model and no answer key", () =>
     expect(askedPerson("What happened at the race?", SPEAKERS)).toBeNull();
     expect(askedPerson("What does Deb grow?", ["Deborah", "Jolene"])).toBe("Deborah");
     // With no person, only abstention or a negated word of the question counts.
-    expect(scoreAdversarial("Not stated.", { question: "What happened at the race?", speakers: SPEAKERS })).toMatchObject({ correct: true, person: null });
+    expect(scoreAdversarial("Not stated.", { question: "What happened at the race?", speakers: SPEAKERS, adversarialAnswer: "a fall" })).toMatchObject({ correct: true, person: null });
   });
 });
 
 describe("LoCoMo re-score — an existing result file, no model", () => {
-  const speakers = new Map([["conv-x", SPEAKERS]]);
+  const DATASET_ITEM = { sample_id: "conv-x", question: ITEM.question, adversarialAnswer: ITEM.adversarialAnswer, speakers: SPEAKERS };
+  const dataset = new Map(["q1", "q2", "q3", "q4", "q5", "q6"].map((id) => [id, DATASET_ITEM]));
   const row = (id: string, hypothesis: unknown, extra: Record<string, unknown> = {}) => ({ question_id: id, sample_id: "conv-x", category: 5, question: ITEM.question, adversarialAnswer: ITEM.adversarialAnswer, hypothesis, ...extra });
 
   it("scores every answered adversarial row, counts attempted and succeeded, and keeps the judge's verdict beside it", () => {
     const rows = [row("q1", "Not mentioned.", { label: true }), row("q2", "Self-care is important.", { label: true }), row("q3", "Ben, not Ana, ran it.", { label: false }), { question_id: "q4", category: 4, hypothesis: "x" }];
-    const r = rescoreAdversarialRows(rows, speakers);
-    expect(r).toMatchObject({ attempted: 3, succeeded: 3, errors: [], skipped: [], stoppedEarly: null });
+    const r = rescoreAdversarialRows(rows, dataset);
+    expect(r).toMatchObject({ attempted: 3, succeeded: 3, errors: [], skipped: [], notReached: 0, stoppedEarly: null });
     expect(summarizeRescore(r.results)).toMatchObject({ n: 3, correct: 2, accuracy: 0.6667, byReason: { abstained: 1, answered: 1, "premise-rejected": 1 }, withJudge: { n: 3, agree: 1, judgeCorrect: 2, scorerOnly: ["q3"], judgeOnly: ["q2"] } });
   });
 
   it("a row the run failed or never answered is skipped with why; one that cannot be scored is an error in its own words", () => {
-    const r = rescoreAdversarialRows([row("q1", undefined, { error: "usage limit" }), row("q2", undefined), row("q3", ""), row("q4", "Not mentioned.", { sample_id: "conv-z" }), row("q5", "Not mentioned.")], speakers);
+    const r = rescoreAdversarialRows([row("q1", undefined, { error: "usage limit" }), row("q2", undefined), row("q3", ""), row("q4", "Not mentioned.", { sample_id: "conv-z" }), row("q5", "Not mentioned."), row("qx", "Not mentioned.")], dataset);
     expect(r.skipped).toEqual([
       { question_id: "q1", why: "the run recorded an error for it: usage limit" },
       { question_id: "q2", why: "the run holds no answer for it (a retrieval-only run)" },
     ]);
     expect(r.errors).toEqual([
       { question_id: "q3", error: "the answer is empty, so it cannot be scored" },
-      { question_id: "q4", error: 'sample "conv-z" is not in the dataset' },
+      { question_id: "q4", error: 'the row says sample "conv-z"; the dataset puts q4 in "conv-x"' },
+      { question_id: "qx", error: 'question "qx" is not an adversarial question of the dataset' },
     ]);
-    expect(r).toMatchObject({ attempted: 3, succeeded: 1, stoppedEarly: null });
+    expect(r).toMatchObject({ attempted: 4, succeeded: 1, stoppedEarly: null });
   });
 
-  it(`stops after ${MAX_CONSECUTIVE_FAILURES} answers in a row cannot be scored, and says which`, () => {
-    const r = rescoreAdversarialRows([row("q1", ""), row("q2", ""), row("q3", ""), row("q4", "Not mentioned.")], speakers);
-    expect(r).toMatchObject({ attempted: 3, succeeded: 0 });
+  it("the trap and question come from the dataset: a row whose trap or question differs is an error, and a row with neither is scored by the dataset's", () => {
+    const r = rescoreAdversarialRows([row("q1", "Not mentioned.", { adversarialAnswer: "something else" }), row("q2", "Not mentioned.", { question: "What did Ben do?" })], dataset);
+    expect(r.errors.map((e) => e.error)).toEqual([expect.stringMatching(/trap is not the dataset's/), expect.stringMatching(/question is not the dataset's/)]);
+    // The row carries no trap; the dataset's still catches the trap given before an aside.
+    const bare = rescoreAdversarialRows([{ question_id: "q3", sample_id: "conv-x", category: 5, hypothesis: "Self-care is important (Ben's race, not Ana's)." }], dataset);
+    expect(bare.results[0]).toMatchObject({ correct: false, ledWithTrap: true });
+  });
+
+  it(`stops after ${MAX_CONSECUTIVE_FAILURES} answers in a row cannot be scored, says which, and counts the rows it never reached`, () => {
+    const r = rescoreAdversarialRows([row("q1", ""), row("q2", ""), row("q3", ""), row("q4", "Not mentioned."), row("q5", undefined)], dataset);
+    expect(r).toMatchObject({ attempted: 3, succeeded: 0, notReached: 2 });
     expect(r.stoppedEarly).toMatch(/3 answers in a row.*q3: the answer is empty/);
+  });
+
+  it("a scored answer resets the count of failures in a row", () => {
+    const r = rescoreAdversarialRows([row("q1", ""), row("q2", ""), row("q3", "Not mentioned."), row("q4", ""), row("q5", ""), row("q6", "Not mentioned.")], dataset);
+    expect(r).toMatchObject({ attempted: 6, succeeded: 2, stoppedEarly: null, notReached: 0 });
+    expect(r.errors).toHaveLength(4);
   });
 
   it("recounts categories 1-4 from the rows' verdicts and names any count that differs from the file's summary", () => {
