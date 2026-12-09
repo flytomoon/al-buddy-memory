@@ -142,7 +142,8 @@ describe("WorkerEmbedder.close() in a process with nothing else open", () => {
     it(`settles the awaited close() (${mode})`, () => {
       for (let i = 0; i < 3; i += 1) {
         const run = spawnSync(process.execPath, [child, mode, hold], { encoding: "utf8", timeout: 20_000 });
-        expect({ attempt: i, status: run.status, stdout: run.stdout.trim(), stderr: run.stderr.trim() }).toEqual({ attempt: i, status: 0, stdout: "closed", stderr: "" });
+        // Unfixed, this is status 13 and "Detected unsettled top-level await" on stderr.
+        expect({ attempt: i, status: run.status, signal: run.signal, stdout: run.stdout.trim() }, run.stderr).toEqual({ attempt: i, status: 0, signal: null, stdout: "closed" });
       }
     });
   }
