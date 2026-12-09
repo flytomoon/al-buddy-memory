@@ -23,7 +23,8 @@ export async function subscriptionGate() {
     const laneHolds = lanes.readStewardLaneHolds(stateDir, now);
     const hold = limits.claudeHardHold({ now, usage: reading, laneHolds });
     if (hold) throw new BenchmarkStopError(hold.reason);
-    if (reading.sessionPct === null) throw new BenchmarkStopError("The Claude usage reading has no live five-hour window");
+    // No live five-hour window means nothing has run since the last reset: 0% used, the same reading the steward
+    // takes (decide.ts stewardBudget, `sessionPct ?? 0`). Stopping here stopped every 1 AM run before its first call.
     const budget = limits.stewardBudget(reading, now);
     const floor = limits.minHeadroomFor(budget.hoursToReset);
     if (budget.headroomPct < floor) {
