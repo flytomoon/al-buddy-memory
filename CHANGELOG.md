@@ -81,6 +81,14 @@ earlier were GitHub releases only.
   (`bench/README.md`, "Where results go"). A run in flight still keeps its progress in
   `bench/results/.progress/`.
 
+### Fixed
+
+- **`WorkerEmbedder.close()` settles in a process with nothing else open.** When an embed the
+  caller had given up on answered while `close()` was stopping the worker, the worker was
+  unref'd again, so a script ending in `await embedder.close()` could exit before the worker
+  did ("Detected unsettled top-level await", exit code 13). The worker now stays ref'd until it
+  exits, and a second `close()` waits on the same exit.
+
 ## 0.13.0 — 2026-11-17
 
 A one-command install, current state that follows valid time, and two extension points; recall is still a read, and no benchmark score changes.

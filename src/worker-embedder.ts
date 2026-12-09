@@ -24,6 +24,7 @@ export class WorkerEmbedder implements Embedder {
   private worker: Worker | undefined;
   private nextId = 0;
   private dead: string | undefined;
+  private closing: Promise<void> | undefined;
   private readonly pending = new Map<number, { resolve: (v: number[][]) => void; reject: (e: Error) => void }>();
 
   constructor(private readonly options: WorkerEmbedderOptions = {}) {}
@@ -59,8 +60,11 @@ export class WorkerEmbedder implements Embedder {
     const worker = this.start();
     const id = this.nextId++;
     // A pending request holds the process open until it answers; the idle worker does not.
+    // Once close() has begun, terminate() holds the worker ref'd until it exits: an
+    // abandoned answer landing meanwhile must not unref it, or a process with nothing
+    // else open exits before the exit arrives, leaving `await close()` unsettled.
     const settle = () => {
-      if (this.pending.size === 0) this.worker?.unref();
+      if (this.pending.size === 0 && !this.closing) this.worker?.unref();
     };
     return new Promise((resolve, reject) => {
       this.pending.set(id, {
@@ -78,10 +82,14 @@ export class WorkerEmbedder implements Embedder {
     });
   }
 
-  /** Stop the worker. Pending embeds reject; a later embed refuses. */
-  async close(): Promise<void> {
-    const w = this.worker;
+  /**
+   * Stop the worker. Pending embeds reject; a later embed refuses. Resolves once
+   * the worker has exited; a second call waits on the same exit.
+   */
+  close(): Promise<void> {
     this.dead ??= "the embedder was closed";
-    if (w) await w.terminate();
+    // terminate() refs the worker and resolves on its 'exit' (settle() leaves that ref alone).
+    this.closing ??= this.worker ? this.worker.terminate().then(() => undefined) : Promise.resolve();
+    return this.closing;
   }
 }
