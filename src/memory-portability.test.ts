@@ -236,7 +236,7 @@ describe("importPortable — an older backup over a store that moved on", () => 
       // older fact goes first: it is skippable, and must not mask the refusal.
       const current = p.nodes.find((x) => x.nodeId === fact.nodeId)!;
       const [created, changed] = current.temporalAnchors;
-      const conflicting = { ...current, temporalAnchors: [created!, { ...changed!, event: "recalled" as const }] };
+      const conflicting = { ...current, temporalAnchors: [created!, { ...changed!, event: "verified" as const }] };
       artifact.projects[0] = {
         ...p,
         nodes: [backup.projects[0]!.nodes.find((x) => x.nodeId === older.nodeId)!, newcomer, conflicting],

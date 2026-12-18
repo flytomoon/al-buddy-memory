@@ -67,10 +67,10 @@ export function restoreSqliteVersion(db: Database.Database, version: NodeVersion
     if (!versionsEqual(rowToVersion(existing), version)) throw new Error(`cannot restore version ${version.versionId}: that id already records a different change`);
     return;
   }
-  const row = db.prepare(`SELECT temporal_anchors, valid_from FROM memory_nodes WHERE node_id = ?`).get(version.nodeId) as { temporal_anchors: string; valid_from: string } | undefined;
+  const row = db.prepare(`SELECT temporal_anchors, valid_from, recall_count, last_recalled_at FROM memory_nodes WHERE node_id = ?`).get(version.nodeId) as { temporal_anchors: string; valid_from: string; recall_count: number; last_recalled_at: string | null } | undefined;
   if (row === undefined) throw new Error(`cannot restore version ${version.versionId}: node ${version.nodeId} does not exist`);
-  // Only the anchor trail (and the fallback learnedAt reads) matter to the fit check.
-  assertVersionFitsNode(version, { temporalAnchors: JSON.parse(row.temporal_anchors), validFrom: row.valid_from } as MemoryNode);
+  // Legacy access versions can be backed by the folded counter and latest access time.
+  assertVersionFitsNode(version, { temporalAnchors: JSON.parse(row.temporal_anchors), validFrom: row.valid_from, recallCount: row.recall_count, lastRecalledAt: row.last_recalled_at ?? undefined } as MemoryNode);
   // The six documented fields only (insertVersion writes nothing else).
   insertVersion(db, {
     versionId: version.versionId,

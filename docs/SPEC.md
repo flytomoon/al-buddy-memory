@@ -46,9 +46,9 @@ A node's raw content is immutable, but much else changes over its life (confiden
 
 **Why:** ISO 8601 strings are the open-standard representation. They serialize identically whether the runtime is Node.js, a mobile app, or a future Rust/Go service.
 
-### 5. `temporalAnchors` is append-only
+### 5. Lifecycle anchors are append-only
 
-The temporal history of a memory node (when it was recalled, reinforced, archived) is audit data. It must not be overwritten.
+The temporal history of a memory node (when it was reinforced or archived) is audit data. It must not be overwritten. Recall accounting stores a count and latest access time; legacy recall anchors are folded into those fields.
 
 **Why:** This array is the mechanism by which the system knows whether a node's `confidenceWeight` should decay or stay high. Truncating it would corrupt decay calculations.
 
@@ -77,7 +77,9 @@ Erasure wins over history. `deleteNode` removes the fact and its versions in one
 
 **Editing no longer removes anything.** Before 0.5.0, changing a fact's metadata overwrote the old value. Now the old value stays in the fact's history and is served to anyone who may read the fact today. Content was always immutable; the same is now true of every earlier state. To remove something from the past, erase the fact.
 
-History cannot invent values that were never recorded, and says so when it cannot vouch for a read. A store writes a version only at the instant and event of an anchor it appends, so an imported or restored version that is dated before its fact was learned, or that records a change the fact's anchor trail never saw, is refused. A read is **exact** only when the recorded history accounts for the fact from that instant to now: the versions join end to end, the last one ends at the fact as stored, and every later change on the anchor trail has its own version (same instant, same event) and the reverse. Otherwise `getNodeAsOf` returns `exact: false` and `snapshotAsOf` lists the id in `inexact`, with the best state the history supports. That covers databases created before 0.5.0, changes made by an older library, a write policy that reshaped a fact on import, and an import over an existing fact, where the history is the two stores' histories joined: each part is what that store believed, and the join is marked.
+History cannot invent values that were never recorded, and says so when it cannot vouch for a read. A store writes a fact-change version at the instant and event of its appended anchor, so an imported or restored version that is dated before its fact was learned, or that records a change the fact's anchor trail never saw, is refused. A read is **exact** only when the recorded history accounts for the fact from that instant to now: the versions join end to end, the last one ends at the fact as stored, and every later change on the anchor trail has its own version (same instant, same event) and the reverse. Otherwise `getNodeAsOf` returns `exact: false` and `snapshotAsOf` lists the id in `inexact`, with the best state the history supports. That covers databases created before 0.5.0, changes made by an older library, a write policy that reshaped a fact on import, and an import over an existing fact, where the history is the two stores' histories joined: each part is what that store believed, and the join is marked.
+
+Legacy access-only versions may remain after their anchors fold into the counter. Recall counts and last-access timestamps describe current operational access, including on historical fact reads.
 
 With nothing recorded after `asOf`, the answer is the fact as it is stored: as of now is always the present.
 
@@ -116,7 +118,7 @@ holds while the source exists; `verifyDerived()` re-checks it for what arrived b
 an older library, and retracts — never deletes — a conclusion whose evidence no longer holds.
 
 Recall is a read by default. A host that sets `recordAccess` (on `HybridRetriever`, `ProjectMemory`
-or the MCP server) has recall append a `recalled` anchor to each returned node, as one write per
+or the MCP server) has recall increment the access counter and update the latest recall time of each returned node, as one write per
 recall; that slows the node's confidence decay, which still floors at half. A nightly caller can pass `crossCheck` to `verifyDerived()`; the library checks
 the most read and volatile state conclusions first, showing at most 50 newer raw conversation turns
 per conclusion. A proposed contradiction needs an exact quote from one of those turns before the

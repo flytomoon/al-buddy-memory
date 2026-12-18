@@ -9,7 +9,9 @@ import { HybridRetriever } from "./hybrid-retriever.js";
 import { InMemoryStore } from "./in-memory-store.js";
 import { SqliteMemoryStore } from "./sqlite-memory-store.js";
 import { makeNode } from "./memory-store-conformance.spec.js";
-import { recallCount, RecallRecordingError, recordRecallHits } from "./access.js";
+import { mutableState } from "./history.js";
+import { effectiveConfidence } from "./decay.js";
+import { foldRecallAnchors, recallCount, RecallRecordingError, recordRecallHits } from "./access.js";
 import { govern, exportView } from "./governance/governed-store.js";
 import type { MemoryStore } from "./types/memory.js";
 
@@ -24,6 +26,33 @@ describe.each([
     expect(recallCount((await store.getNode(node.nodeId))!)).toBe(2);
   });
 
+  it("stores fifty recalls without growing the fact history", async () => {
+    const store = make();
+    const node = await store.addNode(makeNode());
+    for (let i = 0; i < 50; i++) await recordRecallHits(store, [node]);
+    const saved = (await store.getNode(node.nodeId))!;
+    expect(saved.recallCount).toBe(50);
+    expect(saved.lastRecalledAt).toBeDefined();
+    expect(saved.temporalAnchors).toEqual(node.temporalAnchors);
+    const legacy = { ...node, temporalAnchors: [...node.temporalAnchors,
+      ...Array.from({ length: 50 }, () => ({ event: "recalled" as const, timestamp: saved.lastRecalledAt! }))] };
+    expect(effectiveConfidence(saved, Date.parse(node.validFrom) + 86400000)).toBe(effectiveConfidence(legacy, Date.parse(node.validFrom) + 86400000));
+    expect(foldRecallAnchors(legacy)).toEqual(saved);
+    const restored = make();
+    await restored.restoreNode(legacy);
+    expect(await restored.getNode(node.nodeId)).toEqual(saved);
+    const historical = restored as InMemoryStore;
+    const version = { versionId: crypto.randomUUID(), nodeId: node.nodeId,
+      recordedAt: saved.lastRecalledAt!, event: "recalled" as const,
+      before: mutableState(node), after: mutableState(node) };
+    await historical.restoreVersion(version);
+    expect(await historical.history(node.nodeId)).toEqual([version]);
+    expect((await historical.getNodeAsOf(node.nodeId, node.temporalAnchors[0]!.timestamp))?.exact).toBe(true);
+    await recordRecallHits(restored, [saved]);
+    expect(recallCount((await restored.getNode(node.nodeId))!)).toBe(51);
+    expect(await (store as InMemoryStore).history(node.nodeId)).toEqual([]);
+  });
+
   it("reports attempted and succeeded writes when a hit cannot be recorded", async () => {
     const store = make();
     const node = await store.addNode(makeNode());
@@ -33,6 +62,39 @@ describe.each([
     } satisfies Partial<RecallRecordingError>);
     expect(recallCount((await store.getNode(node.nodeId))!)).toBe(1);
   });
+});
+
+it("folds an existing SQLite anchor trail on read and persists the counter on write", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "recall-counter-"));
+  try {
+    const path = join(dir, "memory.db");
+    const store = new SqliteMemoryStore(path);
+    const node = await store.addNode(makeNode());
+    store.close();
+    const raw = new Database(path);
+    const recalled = { event: "recalled", timestamp: node.validFrom };
+    raw.prepare("UPDATE memory_nodes SET temporal_anchors = ? WHERE node_id = ?")
+      .run(JSON.stringify([...node.temporalAnchors, recalled, recalled]), node.nodeId);
+    raw.close();
+    const reopened = new SqliteMemoryStore(path);
+    try {
+      expect(recallCount((await reopened.getNode(node.nodeId))!)).toBe(2);
+      await recordRecallHits(reopened, [node]);
+      expect((await reopened.getNode(node.nodeId))!.recallCount).toBe(3);
+      expect(await reopened.history(node.nodeId)).toEqual([]);
+    } finally {
+      reopened.close();
+    }
+    const saved = new Database(path, { readonly: true });
+    try {
+      expect(saved.prepare("SELECT recall_count, temporal_anchors FROM memory_nodes WHERE node_id = ?").get(node.nodeId))
+        .toEqual({ recall_count: 3, temporal_anchors: JSON.stringify(node.temporalAnchors) });
+    } finally {
+      saved.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 it("a reader can record an access without permission to edit the fact", async () => {

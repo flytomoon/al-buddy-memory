@@ -59,7 +59,7 @@ describe("ProjectMemory", () => {
         await mem.recall("kiln");
         const store = new SqliteMemoryStore(mem.dbPath, { scope: mem.project });
         try {
-          return (await store.getNode(saved.nodeId))!.temporalAnchors.filter((a) => a.event === "recalled").length;
+          return (await store.getNode(saved.nodeId))!.recallCount ?? 0;
         } finally {
           store.close();
         }

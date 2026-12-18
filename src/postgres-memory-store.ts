@@ -1,3 +1,4 @@
+import { foldRecallAnchors } from "./access.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Pool } from "pg";
 import { InMemoryStore } from "./in-memory-store.js";
@@ -387,7 +388,7 @@ export class PostgresMemoryStore implements MemoryStore, SnapshotCapable, Histor
   /** Facts only, newest first as the engine orders them: no edges or versions are read. */
   async listNodes(): Promise<MemoryNode[]> {
     return this.call("read", "listNodes", async db => (await db.query("SELECT metadata FROM memory_items WHERE tenant_key=$1 AND kind='node' ORDER BY row_order", [this.tenantId])).rows
-      .map(r => object<MemoryNode>(r.metadata)).sort((a, b) => compareRecency(b, a)), nodeIds);
+      .map(r => foldRecallAnchors(object<MemoryNode>(r.metadata))).sort((a, b) => compareRecency(b, a)), nodeIds);
   }
   updateNode(id: string, patch: Parameters<MemoryStore["updateNode"]>[1], event?: Parameters<MemoryStore["updateNode"]>[2]): Promise<MemoryNode> {
     // Only a change that sets an end can retract the facts resting on this one.
@@ -451,7 +452,7 @@ export class PostgresMemoryStore implements MemoryStore, SnapshotCapable, Histor
       // SQL computes relevance on only the rows admitted by all visibility filters.
       const rows = (await db.query(`SELECT metadata, ${rank} AS rank FROM memory_items WHERE ${where}`, values)).rows;
       const now = Date.now();
-      const sorted = rows.map(r => ({ node: object<MemoryNode>(r.metadata), rank: Number(r.rank) }))
+      const sorted = rows.map(r => ({ node: foldRecallAnchors(object<MemoryNode>(r.metadata)), rank: Number(r.rank) }))
         .sort((a, b) => b.rank - a.rank || effectiveConfidence(b.node, now) - effectiveConfidence(a.node, now) || compareRecency(a.node, b.node));
       const after = options.after === undefined ? 0 : sorted.findIndex(r => r.node.nodeId === options.after) + 1;
       if (options.after !== undefined && after === 0) return [];
@@ -509,7 +510,7 @@ export class PostgresMemoryStore implements MemoryStore, SnapshotCapable, Histor
       const rows = (await db.query(`SELECT n.metadata, ${distance} AS distance FROM memory_items e JOIN memory_items n
         ON n.tenant_key=e.tenant_key AND n.id=e.metadata->>'nodeId'
         WHERE ${where} ORDER BY ${distance}${limit === undefined ? "" : ` LIMIT $${values.length}`}`, values)).rows;
-      return rows.map(r => ({ node: object<MemoryNode>(r.metadata), similarity: 1 - Number(r.distance) }));
+      return rows.map(r => ({ node: foldRecallAnchors(object<MemoryNode>(r.metadata)), similarity: 1 - Number(r.distance) }));
     }, r => r.map(hit => hit.node.nodeId));
   }
 

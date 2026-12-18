@@ -33,7 +33,7 @@ export function lastTouched(node: Pick<MemoryNode, "temporalAnchors" | "validFro
 
 /** confidence × max(0.5, e^(−rate·days/accessFactor)). */
 export function effectiveConfidence(
-  node: Pick<MemoryNode, "confidenceWeight" | "decayRate" | "temporalAnchors" | "validFrom">,
+  node: Pick<MemoryNode, "confidenceWeight" | "decayRate" | "recallCount" | "temporalAnchors" | "validFrom">,
   now: number = Date.now(),
 ): number {
   const rate = Number.isFinite(node.decayRate) && node.decayRate > 0 ? node.decayRate : 0;

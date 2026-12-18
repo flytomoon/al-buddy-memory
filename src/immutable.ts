@@ -8,7 +8,7 @@ import type { MemoryEdge, MemoryNode } from "./types/memory.js";
  * an overwrite. The store enforces this at runtime, not only in the types, so a
  * JavaScript caller gets the same refusal a TypeScript one does.
  */
-export const IMMUTABLE_NODE_FIELDS = ["nodeId", "provenance", "encryptionKeyRef", "temporalAnchors", "content"] as const;
+export const IMMUTABLE_NODE_FIELDS = ["nodeId", "provenance", "encryptionKeyRef", "temporalAnchors", "recallCount", "lastRecalledAt", "content"] as const;
 
 export function assertPatchMutable(patch: object): void {
   for (const field of IMMUTABLE_NODE_FIELDS) {

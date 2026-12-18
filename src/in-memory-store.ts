@@ -1,3 +1,4 @@
+import { foldRecallAnchors, incrementRecall, preserveRecallAccounting } from "./access.js";
 import { dependentsOf, isInvalidation, retractionsFor, sourceRetraction } from "./derived.js";
 import { newNodeId } from "./node-id.js";
 import { compareRecency, effectiveConfidence } from "./decay.js";
@@ -248,6 +249,11 @@ export class InMemoryStore implements MemoryStore, SnapshotCapable, HistoryCapab
 
   /** One recorded change: anchor, version and the new state, no checks. */
   private applyUpdate(existing: MemoryNode, patch: Parameters<MemoryStore["updateNode"]>[1], anchorEvent: NonNullable<Parameters<MemoryStore["updateNode"]>[2]>): MemoryNode {
+    if (anchorEvent === "recalled" && Object.keys(patch).length === 0) {
+      const updated = incrementRecall(existing);
+      this.nodes.set(existing.nodeId, updated);
+      return updated;
+    }
     const updated: MemoryNode = {
       ...copy(existing),
       ...copy(patch),
@@ -270,9 +276,12 @@ export class InMemoryStore implements MemoryStore, SnapshotCapable, HistoryCapab
   }
 
   async restoreNode(input: MemoryNode): Promise<void> {
-    const node = canonicalNode(input);
+    const canonical = canonicalNode(input);
+    assertRestorable(canonical);
+    let node = foldRecallAnchors(canonical);
     const existing = this.nodes.get(node.nodeId);
     assertRestorable(node, existing);
+    node = preserveRecallAccounting(node, existing);
     if (existing !== undefined && !mutableStatesEqual(mutableState(existing), mutableState(node))) {
       this.recordVersion({
         versionId: globalThis.crypto.randomUUID(),
