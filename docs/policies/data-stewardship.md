@@ -40,7 +40,7 @@ Every memory node in the memory graph has the following defined attributes. This
 | `memoryType` | Enum | Mutable | One of: `Experience`, `Lesson`, `Conversation`, `Belief`, `Relationship`, `Skill` |
 | `content` | Structured object | Mutable | The substantive memory payload |
 | `contextualMetadata` | Key-value map | Mutable | Annotations, tags, themes, user-added labels |
-| `temporalAnchors` | Timestamp array | Append-only | When the memory was created, recalled, reinforced, or modified |
+| `temporalAnchors` | Timestamp array | Append-only | When the memory was created, reinforced, or modified (legacy recall anchors fold into access counters) |
 | `confidenceWeight` | Float [0.0–1.0] | Mutable | Current estimated relevance/freshness of the node |
 | `decayRate` | Float | Mutable | Rate at which confidence degrades without reinforcement |
 | `provenance` | Enum + reference | Immutable at creation | Source: `UserInput`, `AIInferred`, `GuardianAdded`, `SystemGenerated` |

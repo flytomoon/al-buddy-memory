@@ -1,3 +1,4 @@
+import { foldRecallAnchors, incrementRecall, preserveRecallAccounting } from "./access.js";
 import { dependentsOf, isInvalidation, retractionsFor, sourceRetraction } from "./derived.js";
 import { randomUUID } from "node:crypto";
 import { newNodeId } from "./node-id.js";
@@ -63,6 +64,8 @@ interface NodeRow {
   content_attachment_refs: string | null;
   contextual_metadata: string;
   temporal_anchors: string;
+  recall_count: number;
+  last_recalled_at: string | null;
   valid_from: string;
   /** learnedAt(node), written from the created anchor; the ranking's recency key. */
   created_at: string;
@@ -99,7 +102,9 @@ interface EdgeRow {
 // ---------------------------------------------------------------------------
 
 function rowToNode(row: NodeRow): MemoryNode {
-  return {
+  return foldRecallAnchors({
+    ...(row.recall_count ? { recallCount: row.recall_count } : {}),
+    ...(row.last_recalled_at ? { lastRecalledAt: row.last_recalled_at } : {}),
     nodeId: row.node_id,
     provenance: row.provenance as MemoryNode["provenance"],
     encryptionKeyRef: row.encryption_key_ref,
@@ -122,7 +127,7 @@ function rowToNode(row: NodeRow): MemoryNode {
     confidenceWeight: row.confidence_weight,
     decayRate: row.decay_rate,
     ...(row.embedding !== null ? { embedding: JSON.parse(row.embedding) as number[] } : {}),
-  };
+  });
 }
 
 /**
@@ -439,7 +444,10 @@ function runMigrationStep(db: Database.Database, stmt: string): void {
   }
 }
 
-const MIGRATIONS: (string[] | ((db: Database.Database) => void))[] = [MIGRATION_V1, MIGRATION_V2, MIGRATION_V3, MIGRATION_V4, MIGRATION_V5, MIGRATION_V6, MIGRATION_V7, MIGRATION_V8, MIGRATION_V9, MIGRATION_V10];
+const MIGRATIONS: (string[] | ((db: Database.Database) => void))[] = [MIGRATION_V1, MIGRATION_V2, MIGRATION_V3, MIGRATION_V4, MIGRATION_V5, MIGRATION_V6, MIGRATION_V7, MIGRATION_V8, MIGRATION_V9, MIGRATION_V10, [
+  "ALTER TABLE memory_nodes ADD COLUMN recall_count INTEGER NOT NULL DEFAULT 0",
+  "ALTER TABLE memory_nodes ADD COLUMN last_recalled_at TEXT",
+]];
 
 /** The `user_version` a store is brought up to on open. */
 export const SCHEMA_VERSION = MIGRATIONS.length;
@@ -505,19 +513,21 @@ const FTS_POOL_MIN = 200;
 const FTS_POOL_UNLIMITED = -1; // SQLite: a negative LIMIT means no limit
 
 /** The columns a search ranks on: everything effectiveConfidence and compareRecency read, and the widening's keys. */
-const RANK_COLUMNS = "n.node_id, n.confidence_weight, n.decay_rate, n.temporal_anchors, n.valid_from, n.created_at";
-type RankRow = Pick<NodeRow, "node_id" | "confidence_weight" | "decay_rate" | "temporal_anchors" | "valid_from" | "created_at">;
-type RankKey = Pick<MemoryNode, "nodeId" | "confidenceWeight" | "decayRate" | "temporalAnchors" | "validFrom">;
+const RANK_COLUMNS = "n.node_id, n.confidence_weight, n.decay_rate, n.temporal_anchors, n.recall_count, n.last_recalled_at, n.valid_from, n.created_at";
+type RankRow = Pick<NodeRow, "node_id" | "confidence_weight" | "decay_rate" | "temporal_anchors" | "recall_count" | "last_recalled_at" | "valid_from" | "created_at">;
+type RankKey = Pick<MemoryNode, "nodeId" | "confidenceWeight" | "decayRate" | "temporalAnchors" | "recallCount" | "lastRecalledAt" | "validFrom">;
 
 /** The fields of a node the search order reads, from its rank columns, exactly as rowToNode reads them. */
 function rankKeyOf(row: RankRow): RankKey {
-  return {
+  return foldRecallAnchors({
+    ...(row.recall_count ? { recallCount: row.recall_count } : {}),
+    ...(row.last_recalled_at ? { lastRecalledAt: row.last_recalled_at } : {}),
     nodeId: row.node_id,
     confidenceWeight: row.confidence_weight,
     decayRate: row.decay_rate,
     temporalAnchors: JSON.parse(row.temporal_anchors) as TemporalAnchor[],
     validFrom: row.valid_from,
-  };
+  });
 }
 
 /**
@@ -825,7 +835,9 @@ export class SqliteMemoryStore implements MemoryStore, SnapshotCapable, AuditCap
 
   /** Verbatim insert for round-trip import — identity and anchors preserved. */
   async restoreNode(input: MemoryNode): Promise<void> {
-    const node = canonicalNode(input);
+    const canonical = canonicalNode(input);
+    assertRestorable(canonical);
+    let node = foldRecallAnchors(canonical);
     // One transaction. Over an existing fact this is an UPDATE in place: it used
     // to delete and reinsert the row, and the foreign-key cascade silently took
     // every edge and embedding with it (review 2026-09-14). Content cannot
@@ -833,6 +845,7 @@ export class SqliteMemoryStore implements MemoryStore, SnapshotCapable, AuditCap
     this.mutation((): void => {
       const row = this.db.prepare(`SELECT * FROM memory_nodes WHERE node_id = ?`).get(node.nodeId) as NodeRow | undefined;
       assertRestorable(node, row ? rowToNode(row) : undefined);
+      node = preserveRecallAccounting(node, row ? rowToNode(row) : undefined);
       // The same anchor the ordering reads, by the same function, so the column
       // and the re-rank can never drift apart.
       const createdAt = learnedAt(node);
@@ -843,6 +856,8 @@ export class SqliteMemoryStore implements MemoryStore, SnapshotCapable, AuditCap
         retentionTier: node.retentionTier,
         contextualMetadata: JSON.stringify(node.contextualMetadata),
         temporalAnchors: JSON.stringify(node.temporalAnchors),
+        recallCount: node.recallCount ?? 0,
+        lastRecalledAt: node.lastRecalledAt ?? null,
         validFrom: node.validFrom,
         validTo: node.validTo,
         confidenceWeight: node.confidenceWeight,
@@ -868,7 +883,7 @@ export class SqliteMemoryStore implements MemoryStore, SnapshotCapable, AuditCap
             `UPDATE memory_nodes SET
                memory_type = @memoryType, privacy_classification = @privacyClassification,
                retention_tier = @retentionTier, contextual_metadata = @contextualMetadata,
-               temporal_anchors = @temporalAnchors, valid_from = @validFrom, valid_to = @validTo,
+               temporal_anchors = @temporalAnchors, recall_count = @recallCount, last_recalled_at = @lastRecalledAt, valid_from = @validFrom, valid_to = @validTo,
                confidence_weight = @confidenceWeight, decay_rate = @decayRate,
                embedding = @embedding, created_at = @createdAt
              WHERE node_id = @nodeId`,
@@ -886,14 +901,14 @@ export class SqliteMemoryStore implements MemoryStore, SnapshotCapable, AuditCap
             node_id, provenance, encryption_key_ref, memory_type,
             privacy_classification, retention_tier,
             content_text, content_structured_data, content_attachment_refs,
-            contextual_metadata, temporal_anchors, valid_from, valid_to,
+            contextual_metadata, temporal_anchors, recall_count, last_recalled_at, valid_from, valid_to,
             confidence_weight, decay_rate, embedding,
             fts_rowid, created_at
           ) VALUES (
             @nodeId, @provenance, @encryptionKeyRef, @memoryType,
             @privacyClassification, @retentionTier,
             @contentText, @contentStructuredData, @contentAttachmentRefs,
-            @contextualMetadata, @temporalAnchors, @validFrom, @validTo,
+            @contextualMetadata, @temporalAnchors, @recallCount, @lastRecalledAt, @validFrom, @validTo,
             @confidenceWeight, @decayRate, @embedding,
             @ftsRowid, @createdAt
           )`,
@@ -1276,6 +1291,12 @@ export class SqliteMemoryStore implements MemoryStore, SnapshotCapable, AuditCap
   /** One recorded change — anchor, version, row — for a caller already inside mutation(). */
   private applyUpdate(existing: MemoryNode, patch: Parameters<MemoryStore["updateNode"]>[1], anchorEvent: NonNullable<Parameters<MemoryStore["updateNode"]>[2]>): MemoryNode {
     const nodeId = existing.nodeId;
+    if (anchorEvent === "recalled" && Object.keys(patch).length === 0) {
+      const updated = incrementRecall(existing);
+      this.db.prepare("UPDATE memory_nodes SET recall_count = ?, last_recalled_at = ?, temporal_anchors = ? WHERE node_id = ?")
+        .run(updated.recallCount, updated.lastRecalledAt, JSON.stringify(updated.temporalAnchors), nodeId);
+      return updated;
+    }
     const now = this.stampFor(existing);
     const newAnchors: TemporalAnchor[] = [
       ...existing.temporalAnchors,
@@ -1312,6 +1333,8 @@ export class SqliteMemoryStore implements MemoryStore, SnapshotCapable, AuditCap
           content_attachment_refs = @contentAttachmentRefs,
           contextual_metadata     = @contextualMetadata,
           temporal_anchors        = @temporalAnchors,
+          recall_count = @recallCount,
+          last_recalled_at = @lastRecalledAt,
           valid_from              = @validFrom,
           valid_to                = @validTo,
           confidence_weight       = @confidenceWeight,
@@ -1333,6 +1356,8 @@ export class SqliteMemoryStore implements MemoryStore, SnapshotCapable, AuditCap
           : null,
         contextualMetadata: JSON.stringify(updated.contextualMetadata),
         temporalAnchors: JSON.stringify(newAnchors),
+        recallCount: updated.recallCount ?? 0,
+        lastRecalledAt: updated.lastRecalledAt ?? null,
         validFrom: updated.validFrom,
         validTo: updated.validTo,
         confidenceWeight: updated.confidenceWeight,

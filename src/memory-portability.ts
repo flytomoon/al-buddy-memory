@@ -1,3 +1,4 @@
+import { foldRecallAnchors } from "./access.js";
 import { assertRestorable, edgeRestoreIsNoop, trailExtends } from "./immutable.js";
 import { canonicalEdge, canonicalNode, instantMs } from "./instant.js";
 import { assertVersion, assertVersionFitsNode, isHistoryCapable, versionsEqual } from "./history.js";
@@ -142,7 +143,10 @@ export async function exportPortable(
   // would contradict itself and refuse to import (review 2026-09-22).
   let latest = Date.now();
   for (const p of projects) {
-    for (const n of p.nodes) for (const a of n.temporalAnchors) latest = Math.max(latest, instantMs(a.timestamp) || 0);
+    for (const n of p.nodes) {
+      for (const a of n.temporalAnchors) latest = Math.max(latest, instantMs(a.timestamp) || 0);
+      if (n.lastRecalledAt) latest = Math.max(latest, instantMs(n.lastRecalledAt) || 0);
+    }
     for (const v of p.versions ?? []) latest = Math.max(latest, instantMs(v.recordedAt) || 0);
   }
   const exportedAt = new Date(latest).toISOString();
@@ -213,7 +217,7 @@ function validatePortable(artifact: PortableExport): void {
         throw new Error(`Invalid artifact: malformed node in ${where}.`);
       }
       if (seenNodes.has(n.nodeId)) throw new Error(`Invalid artifact: ${where} lists node ${n.nodeId} twice.`);
-      if (n.temporalAnchors.some((a) => instantMs(a?.timestamp) > exportedAtMs)) {
+      if (n.temporalAnchors.some((a) => instantMs(a?.timestamp) > exportedAtMs) || (n.lastRecalledAt !== undefined && instantMs(n.lastRecalledAt) > exportedAtMs)) {
         throw new Error(`Invalid artifact: node ${n.nodeId} in ${where} has an anchor dated after the export (${artifact.exportedAt}).`);
       }
       seenNodes.add(n.nodeId);
@@ -270,7 +274,7 @@ async function preflightDestination(project: PortableProject, store: MemoryStore
   const existingEdges = new Map<string, MemoryEdge>();
   const skipped = new Set<string>();
   for (const node of project.nodes) {
-    const incoming = canonicalNode(node);
+    const incoming = foldRecallAnchors(canonicalNode(node));
     const existing = await store.getNode(node.nodeId);
     if (existing) for (const e of await store.getEdges(node.nodeId)) existingEdges.set(e.edgeId, e);
     // An earlier project in this artifact bound for the same store writes

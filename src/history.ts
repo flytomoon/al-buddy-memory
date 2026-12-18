@@ -100,12 +100,18 @@ export function assertVersion(value: NodeVersion): void {
  * imported version that fits neither is history nobody recorded: refused at
  * import, before anything is written.
  */
+function isFoldedAccessVersion(version: NodeVersion, node: MemoryNode): boolean {
+  return version.event === "recalled" && !!node.recallCount && !!node.lastRecalledAt
+    && instantMs(version.recordedAt) <= instantMs(node.lastRecalledAt)
+    && mutableStatesEqual(version.before, version.after);
+}
+
 export function assertVersionFitsNode(version: NodeVersion, node: MemoryNode, notAfterMs: number = Date.now()): void {
   const at = instantMs(version.recordedAt);
   if (at < instantMs(learnedAt(node))) {
     throw new Error(`version ${version.versionId} is dated before its fact was learned`);
   }
-  if (version.event !== "restored" && !node.temporalAnchors.some((a) => a.event === version.event && instantMs(a.timestamp) === at)) {
+  if (version.event !== "restored" && !isFoldedAccessVersion(version, node) && !node.temporalAnchors.some((a) => a.event === version.event && instantMs(a.timestamp) === at)) {
     throw new Error(`version ${version.versionId} records a "${version.event}" at ${version.recordedAt} that its fact's anchor trail does not`);
   }
   // A version from the future would decide what "as of now" says, and a
@@ -134,7 +140,7 @@ export function nodeAsOf(
   // Time order, not insertion order: re-importing over an existing fact records
   // a "restored" version now and then inserts the artifact's older versions
   // after it.
-  const ordered = orderVersions(versions);
+  const ordered = orderVersions(versions.filter(version => !isFoldedAccessVersion(version, current)));
   const happened = ordered.filter((version) => instantMs(version.recordedAt) <= at);
   const later = ordered.filter((version) => instantMs(version.recordedAt) > at);
 

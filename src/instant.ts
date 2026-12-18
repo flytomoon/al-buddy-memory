@@ -206,12 +206,16 @@ export function canonicalPatch<T extends ValidityPatch>(patch: T): T {
 
 /** A restored fact: validity and every anchor, canonical. */
 export function canonicalNode(node: MemoryNode): MemoryNode {
+  if (node.recallCount !== undefined && (!Number.isSafeInteger(node.recallCount) || node.recallCount < 0)) {
+    throw new Error("recallCount must be a nonnegative safe integer");
+  }
   assertWeights(node);
   assertNodeVocabulary(node);
   return {
     ...node,
     validFrom: canonicalInstant(node.validFrom, "validFrom"),
     validTo: canonicalInstantOrNull(node.validTo, "validTo"),
+    ...(node.lastRecalledAt !== undefined ? { lastRecalledAt: canonicalInstant(node.lastRecalledAt, "lastRecalledAt") } : {}),
     temporalAnchors: (node.temporalAnchors ?? []).map((a) => {
       assertAnchorEvent(a?.event);
       return { ...a, timestamp: canonicalInstant(a.timestamp, "temporalAnchors[].timestamp") };

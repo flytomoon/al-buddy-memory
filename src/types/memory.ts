@@ -82,7 +82,7 @@ export type RetentionTier = (typeof RETENTION_TIERS)[number];
 
 /**
  * A timestamped event in a node's temporal lifecycle.
- * The `temporalAnchors` array is append-only — entries are never removed.
+ * Lifecycle anchors are append-only. Legacy recall anchors fold into access counters.
  */
 export const ANCHOR_EVENTS = ["created", "recalled", "reinforced", "modified", "summarized", "verified", "archived"] as const;
 
@@ -125,6 +125,9 @@ export interface MemoryNode {
   // --- Temporal: transaction time (§2.1 temporalAnchors — append-only) ---
   // WHEN THE SYSTEM recorded events about this node (created/recalled/modified…).
   temporalAnchors: TemporalAnchor[];
+  /** Operational access accounting, independent of fact version history. */
+  recallCount?: number;
+  lastRecalledAt?: string;
 
   // --- Temporal: valid time (bi-temporal, v1.1.0) ---
   // WHEN THE FACT IS TRUE IN THE WORLD, independent of when we recorded it.
@@ -157,7 +160,7 @@ export interface MemoryNode {
  */
 export type NewMemoryNode = Omit<
   MemoryNode,
-  "nodeId" | "temporalAnchors" | "validFrom" | "validTo"
+  "nodeId" | "temporalAnchors" | "recallCount" | "lastRecalledAt" | "validFrom" | "validTo"
 > & {
   validFrom?: string;
   validTo?: string | null;
@@ -401,7 +404,7 @@ export interface MemoryStore {
     anchorEvent?: TemporalAnchor["event"],
   ): Promise<MemoryNode>;
   /**
-   * Optional: append one "recalled" anchor to each fact as a single write.
+   * Optional: increment the recall counter for each fact as a single write.
    * Returns the updated facts in order, stopping before the first id that does
    * not exist; what came before it stays recorded. A governed handle checks
    * every id first and throws, writing nothing, when one is not visible or a

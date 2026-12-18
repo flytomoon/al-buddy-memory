@@ -122,12 +122,26 @@ describe.each([
     await recordRecallHits(store, [state]);
     expect(recallCount((await store.getNode(state.nodeId))!)).toBe(2);
     const later = await store.addNode(makeNode({ content: { text: "Release 2 is live now" }, memoryType: "Conversation" }));
+    const legacyOrder: string[] = [];
+    const legacy = Object.assign(Object.create(store) as MemoryStore, {
+      searchNodes: async (options: Parameters<MemoryStore["searchNodes"]>[0]) =>
+        (await store.searchNodes(options)).map(n => n.nodeId === state.nodeId
+          ? { ...n, recallCount: undefined, temporalAnchors: [...n.temporalAnchors,
+            ...Array.from({ length: 2 }, () => ({ event: "recalled" as const, timestamp: n.lastRecalledAt! }))] }
+          : n),
+      updateNode: async (id: string) => (await store.getNode(id))!,
+    });
+    await verifyDerived(legacy, { maxCrossChecks: 1, crossCheck: async n => {
+      legacyOrder.push(n.nodeId);
+      return null;
+    } });
     const order: string[] = [];
     const report = await verifyDerived(store, { maxCrossChecks: 1, crossCheck: async (n, raw) => {
       order.push(n.nodeId);
       expect(raw.map((r) => r.nodeId)).toContain(later.nodeId);
       return { nodeId: later.nodeId, quote: "Release 2 is live now" };
     } });
+    expect(order).toEqual(legacyOrder);
     expect(order).toEqual([state.nodeId]);
     expect(report.crossChecked).toBe(1);
     expect(report.retracted).toHaveLength(1);

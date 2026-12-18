@@ -100,11 +100,10 @@ export interface HybridRetrieverOptions {
   /** How many fused candidates the reranker reads: default the larger of the limit and 50. */
   rerankDepth?: number;
   /**
-   * Record each returned fact as recalled: one `recalled` anchor per hit, which
+   * Record each returned fact as recalled: one counter increment per hit, which
    * slows its decay and orders `verifyDerived`'s cross-check. Default false, so
    * recall is a pure read. On, every recall is also a write: it can fail as one
-   * (`RecallRecordingError`), it grows the store with every read, and it makes
-   * later recalls slower (review 2026-11-17 § 4.2).
+   * (`RecallRecordingError`), and it adds write overhead (review 2026-11-17 § 4.2).
    */
   recordAccess?: boolean;
 }

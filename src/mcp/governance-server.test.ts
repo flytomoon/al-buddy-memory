@@ -115,7 +115,7 @@ describe("governance MCP tools — every answer carries provenance and validity"
       await client.connect(clientSide);
       return client;
     };
-    const recalledAnchors = async (store: InMemoryStore, id: string) => (await store.getNode(id))!.temporalAnchors.filter((a) => a.event === "recalled").length;
+    const recalledAnchors = async (store: InMemoryStore, id: string) => (await store.getNode(id))!.recallCount ?? 0;
 
     const plainStore = new InMemoryStore();
     const fact = await governanceTools({ store: plainStore }).remember({ text: "the kiln fires on Tuesdays" });

@@ -19,7 +19,7 @@ import { FakeEmbedder } from "./embedder.js";
 import { HybridRetriever } from "./hybrid-retriever.js";
 import { makeNode } from "./memory-store-conformance.spec.js";
 import { compareStores } from "./no-loss.js";
-import { SCHEMA_VERSION, SqliteMemoryStore } from "./sqlite-memory-store.js";
+import { SqliteMemoryStore } from "./sqlite-memory-store.js";
 import type { MemoryStore } from "./types/memory.js";
 
 const wide = (): FakeEmbedder =>
@@ -86,7 +86,7 @@ describe("the keyword index keeps no second copy of the text", () => {
     raw.prepare("DROP TABLE memory_fts").run();
     raw.prepare("CREATE VIRTUAL TABLE memory_fts USING fts5(content_text, tokenize = 'unicode61')").run();
     raw.prepare("INSERT INTO memory_fts (rowid, content_text) SELECT fts_rowid, content_text FROM memory_nodes").run();
-    raw.pragma(`user_version = ${SCHEMA_VERSION - 1}`);
+    raw.pragma("user_version = 9");
     raw.pragma("wal_checkpoint(TRUNCATE)");
     raw.prepare("VACUUM").run();
     raw.close();
