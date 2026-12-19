@@ -12,7 +12,9 @@
  */
 import { createHash } from "node:crypto";
 
-import type { LabelFilter } from "../types/memory.js";
+import { quoteHolds } from "../evidence.js";
+import { matchesLabels } from "../query-filter.js";
+import type { LabelFilter, MemoryNode } from "../types/memory.js";
 import { visitTrail, type AuditEvent, type AuditVerifiable, type AuditVisitor } from "./audit.js";
 import { canonical } from "./chain.js";
 
@@ -34,6 +36,9 @@ export const RECEIPT_FORMAT = "al-buddy-memory/erasure-receipt@1";
 /** How every id in a receipt is written. */
 export const RECEIPT_ID_HASH = "sha256 hex of 'al-buddy-memory/fact-id' + newline + the fact's id";
 
+const LABEL_SCOPE = "Facts the erasing actor cannot see, or that carry the selector's labels only where a policy hides them from that actor, were not selected (a conclusion drawn from a selected fact went with it, as with any erasure, and is counted), and facts about the subject that do not carry the selector's labels were not matched.";
+const TEXT_SCOPE = "Facts the erasing actor cannot see were not selected (a conclusion drawn from a selected fact went with it, as with any erasure, and is counted). Selection required matching labels or the supplied literal in both stored and visible data. Inferences without that text or matching labels, and later writes, are outside this search.";
+
 /**
  * What a receipt does not reach. In the receipt itself, so it travels with it:
  * a receipt read on its own must not read as more than it is.
@@ -41,7 +46,7 @@ export const RECEIPT_ID_HASH = "sha256 hex of 'al-buddy-memory/fact-id' + newlin
 export const RECEIPT_OUTSIDE: readonly string[] = [
   "Backups and copies of the database made before this erasure still hold these facts until they are deleted or expire; erase or expire them separately.",
   "Exports made before this erasure (al-buddy-memory export, exportPortable, anything a reader copied out) are outside it.",
-  "Facts the erasing actor cannot see, or that carry the selector's labels only where a policy hides them from that actor, were not selected (a conclusion drawn from a selected fact went with it, as with any erasure, and is counted), and facts about the subject that do not carry the selector's labels were not matched.",
+  LABEL_SCOPE,
   "Storage the database has not reclaimed yet: SQLite free pages and WAL until compact() (VACUUM) and a checkpoint; Postgres dead rows until VACUUM.",
   "The audit trail keeps the events that name these facts' ids; it never held their content.",
 ];
@@ -56,7 +61,9 @@ export interface ErasureReceipt {
   readonly audience?: string;
   /** When the request was made — the `at` of the audit event that attests to it. */
   readonly at: string;
-  /** Facts carrying the labels that the actor can see. */
+  /** Present when explicit literal text matching was requested. The literal itself is omitted. */
+  readonly textMatch?: true;
+  /** Visible facts selected by label or explicit text match. */
   readonly matched: number;
   /** Gone from the live store: `matched` of the selected facts, `concluded` from them. */
   readonly erased: { readonly count: number; readonly matched: number; readonly concluded: number; readonly ids: readonly string[] };
@@ -118,14 +125,47 @@ export function selectorFilter(selector: ErasureSelector): LabelFilter {
   return { label: selector.label, in: "equals" in selector ? [selector.equals] : [...selector.in] };
 }
 
+/** Case-insensitive literal containment, counting runs of whitespace as one space. */
+function reproducesValue(text: string, value: string): boolean {
+  return quoteHolds(value.toLowerCase(), text.toLowerCase());
+}
+
+/** Select across every tier, requiring a match in both stored and visible data. */
+export async function selectErasureNodes(
+  nodes: readonly MemoryNode[], filter: LabelFilter, value: string | undefined,
+  view: (node: MemoryNode) => Promise<MemoryNode | null>,
+): Promise<{ node: MemoryNode; textMatch: boolean }[]> {
+  const selected: { node: MemoryNode; textMatch: boolean }[] = [];
+  for (const node of nodes) {
+    const labelMatch = matchesLabels(node, filter);
+    const textMatch = value !== undefined && reproducesValue(node.content.text, value);
+    if (!labelMatch && !textMatch) continue;
+    const seen = await view(node);
+    if (seen === null) continue;
+    // A policy-redacted occurrence must not be confirmed by a text match.
+    const visibleTextMatch = textMatch && value !== undefined && reproducesValue(seen.content.text, value);
+    if (visibleTextMatch || (labelMatch && matchesLabels(seen, filter))) selected.push({ node, textMatch: visibleTextMatch });
+  }
+  // Select in id order so receipts do not depend on how a store lists facts.
+  return selected.sort((a, b) => a.node.nodeId < b.node.nodeId ? -1 : a.node.nodeId > b.node.nodeId ? 1 : 0);
+}
+
+export function erasureOutside(textMatch: boolean): string[] {
+  return RECEIPT_OUTSIDE.map((line) => textMatch && line === LABEL_SCOPE ? TEXT_SCOPE : line);
+}
+
 /** The governed handle's extra method. Present on every `govern()` handle; an export view refuses it. */
 export interface SubjectErasureCapable {
   /**
    * Erase every fact this actor can see whose labels match `selector`, each
    * through the erase policies, with everything concluded from it; return the
    * receipt, whose digest is recorded in the audit trail. Needs an audit sink.
+   * `alsoContaining` explicitly includes visible facts containing the given
+   * literal value in their text, even without the selector's labels. It matches
+   * case-insensitively and ignores whitespace differences. Choose a distinctive
+   * literal: unrelated facts containing it are also selected.
    */
-  eraseWhere(selector: ErasureSelector): Promise<ErasureReceipt>;
+  eraseWhere(selector: ErasureSelector, options?: { alsoContaining?: string }): Promise<ErasureReceipt>;
 }
 
 export function isSubjectErasureCapable(store: unknown): store is SubjectErasureCapable {

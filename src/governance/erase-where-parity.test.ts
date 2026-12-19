@@ -78,6 +78,30 @@ async function run(name: string, opts: { bin?: boolean; policies?: GovernancePol
 const outcome = (r: ErasureReceipt) => ({ matched: r.matched, erased: r.erased, refused: r.refused, held: r.heldInRecentlyDeleted, outside: r.outside, selector: r.selector });
 
 describe("eraseWhere parity: SQLite, Postgres (PGlite), in-memory", () => {
+  it.each(Object.keys(makers))("erases text copies and their history with an attested receipt (%s)", async (name) => {
+    const inner = await makers[name]!();
+    try {
+      const store = govern(inner, {
+        policies: [personalDefaults({ owner: "o" })],
+        context: () => ({ actor: "o", now: T0 }),
+        audit: name === "in-memory" ? new MemoryAudit() : storeAudit(inner as MemoryStore & AuditCapable),
+      });
+      await inner.restoreNode(fixed("root", makeNode({ content: { text: "Phrase: Cedar 47" }, contextualMetadata: { subject: "p42" } }), 1));
+      await inner.restoreNode(fixed("copy", makeNode({ content: { text: "Cedar 47 opens the cabinet" } }), 2));
+      await inner.updateNode("copy", { confidenceWeight: 0.9 });
+      const history = inner as SqliteMemoryStore | PostgresMemoryStore | InMemoryStore;
+      expect((await history.history("copy")).length).toBeGreaterThan(0);
+      const receipt = await store.eraseWhere(SELECTOR, { alsoContaining: "Cedar 47" });
+      expect(receipt).toMatchObject({ textMatch: true, matched: 2, erased: { count: 2, matched: 2, concluded: 0 } });
+      expect(await inner.listNodes()).toEqual([]);
+      expect(await history.history("copy")).toEqual([]);
+      expect((await history.historySnapshot()).versions).toEqual([]);
+      if (name !== "in-memory") expect(await verifyErasureReceipt(receipt, inner as SqliteMemoryStore | PostgresMemoryStore)).toMatchObject({ ok: true });
+    } finally {
+      if (inner instanceof SqliteMemoryStore) inner.close();
+    }
+  });
+
   it("erases the same facts and writes the same receipt on every store", async () => {
     const results = await Promise.all(Object.keys(makers).map((name) => run(name)));
     const [first, ...rest] = results;
