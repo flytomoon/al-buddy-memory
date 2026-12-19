@@ -17,6 +17,24 @@ const receipt = await store.eraseWhere({ label: "subject", equals: "person-42" }
 const check = await verifyErasureReceipt(receipt, "memory.db"); // or the open store
 ```
 
+When the value itself must be forgotten, the caller can explicitly include visible, unlinked
+copies in the same request:
+
+```ts
+await store.eraseWhere({ label: "subject", equals: "person-42" }, { alsoContaining: "Cedar 47" });
+```
+
+This selects facts by label **or** by text containing the supplied literal, across all tiers.
+Text matching ignores case and collapses whitespace. Supply a distinctive value after checking
+its occurrences: an unrelated fact containing the same text is also a match. Both the stored text
+and the actor's policy-filtered view must contain the value. Each matching fact goes through the
+usual erase policies with its own provenance cascade. Whole facts are erased because editing raw
+text would leave immutable history behind. The receipt records `textMatch: true` and includes
+the additional text matches in its `matched` count. Their erase events record the reason without
+storing the literal.
+Purely semantic paraphrases, inferred values absent from the text, and later writes require
+separate review. The model-free probe is `node bench/erasure-rederivation.mjs` after building.
+
 From the command line, against the same trail `verify-audit` checks:
 
 ```sh
@@ -47,7 +65,8 @@ DATABASE_URL=... al-buddy-memory verify-audit --postgres --tenant <key> --receip
 | Field | Holds |
 |---|---|
 | `selector`, `actor`, `audience`, `at` | what was asked for, by whom, when (the `at` of the attesting event) |
-| `matched` | facts carrying the labels that the actor could see |
+| `matched` | visible facts selected by label or by the optional text match |
+| `textMatch` | when present, `true` indicates that explicit literal text matching was requested (the literal is omitted) |
 | `erased` | `count`, of which `matched` were selected and `concluded` were built on them; `ids` |
 | `refused` | `count`, and per fact its id, the refusing policy and its reason |
 | `heldInRecentlyDeleted` | `count`, and per fact its id and `finalAfter` |
@@ -90,10 +109,11 @@ The receipt says this itself, in `outside`, so it cannot be read as more than it
   the actor they exist, which every other governed call refuses to do; so run a subject erasure
   as an actor whose policies let it see everything with those labels. (A conclusion drawn from a
   selected fact is different: it goes with the fact, as it does with `deleteNode`, after the
-  erase policies have been asked about it, and the receipt counts it.) Nor is a fact whose
-  matching label a `beforeRead` policy redacts for this actor: matching it would confirm the value
-  the policy hides. **Facts that do not carry the labels** are not matched: label facts when they
-  are written.
+  erase policies have been asked about it, and the receipt counts it.) A matching label that a
+  `beforeRead` policy redacts for this actor is excluded from label matching. **Facts that do not
+  carry the labels** are matched only when explicit text
+  matching is requested and their visible text contains the literal. Label facts when they are
+  written.
 - **Storage not yet reclaimed.** SQLite keeps deleted rows in free pages and the WAL until
   `compact()` (VACUUM) and a checkpoint; Postgres keeps dead rows until VACUUM.
 - **The audit trail** keeps the events that name the erased facts' ids (never their content):

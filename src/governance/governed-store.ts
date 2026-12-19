@@ -23,7 +23,7 @@ import { AUDIT_ID_SAMPLE, StoreAudit, type AuditCapable, type AuditEvent, type A
 import { closureOf, judgeErase, judgeInvalidation } from "./cascade.js";
 import { DAY_MS, DELETION_REQUEST, deletionRequest, recentlyDeletedMethods, type DeletionRequest, type RecentlyDeletedCapable } from "./recently-deleted.js";
 export { DELETION_REQUEST, isRecentlyDeletedCapable, type DeletedFact, type RecentlyDeletedCapable } from "./recently-deleted.js";
-import { RECEIPT_FORMAT, RECEIPT_ID_HASH, RECEIPT_OUTSIDE, assertErasureSelector, erasedIdHash, receiptEvent, sealReceipt, selectorFilter, type ErasureReceipt, type ErasureSelector, type SubjectErasureCapable } from "./erasure.js";
+import { RECEIPT_FORMAT, RECEIPT_ID_HASH, assertErasureSelector, erasedIdHash, erasureOutside, receiptEvent, sealReceipt, selectErasureNodes, selectorFilter, type ErasureReceipt, type ErasureSelector, type SubjectErasureCapable } from "./erasure.js";
 import { PolicyDenied, type ErasureSubject, type GovernancePolicy, type NodePatch, type PolicyContext, type Purpose } from "./policy.js";
 import { assertOperations, type GovernedKit, type GovernedOperations } from "./operations.js";
 
@@ -656,10 +656,12 @@ export function govern(inner: MemoryStore, options: GovernOptions): MemoryStore 
       });
     },
 
-    async eraseWhere(input: ErasureSelector): Promise<ErasureReceipt> {
+    async eraseWhere(input: ErasureSelector, options = {}): Promise<ErasureReceipt> {
       const selector = snapshot(input);
+      const value = options.alsoContaining;
       // Refused before the queue, so nothing is read, let alone erased.
       assertErasureSelector(selector);
+      if (value !== undefined && (typeof value !== "string" || value.trim() === "")) throw new Error("eraseWhere: alsoContaining must be a non-blank literal string");
       if (!opts.audit) throw new Error("eraseWhere needs an audit sink: its receipt is chained into the audit trail (govern(store, { audit }))");
       const filter = selectorFilter(selector);
       const authorised = authorise(opts, "erase");
@@ -667,31 +669,20 @@ export function govern(inner: MemoryStore, options: GovernOptions): MemoryStore 
         assertAuditUsable(opts);
         const ctx = authorised();
         const id = globalThis.crypto.randomUUID();
-        // Every tier, every classification: an erasure must reach archived and
-        // sealed facts too. But a fact this actor cannot read is not theirs to
-        // erase, and not theirs to learn about — it is neither touched nor
-        // counted; nor is one that carries the labels only where a policy
-        // hides them from this actor (answersAsSeen).
-        const selected: MemoryNode[] = [];
-        for (const node of await inner.listNodes()) {
-          if (!matchesLabels(node, filter)) continue;
-          const seen = await view(opts, node, { ...ctx, purpose: "recall" });
-          if (seen !== null && answersAsSeen(node, seen, { labels: filter })) selected.push(node);
-        }
-        // In id order, so the receipt does not depend on how a store lists facts.
-        selected.sort((a, b) => (a.nodeId < b.nodeId ? -1 : a.nodeId > b.nodeId ? 1 : 0));
+        const selected = await selectErasureNodes(await inner.listNodes(), filter, value, (node) => view(opts, node, { ...ctx, purpose: "recall" }));
         const erased = new Set<string>();
         const held = new Map<string, string | null>();
         const refused: { id: string; policy: string; reason: string }[] = [];
         let matched = 0;
-        for (const chosen of selected) {
+        for (const { node: chosen, textMatch } of selected) {
           // Already gone, or binned, with a fact it was concluded from.
           if (erased.has(chosen.nodeId) || held.has(chosen.nodeId)) { matched++; continue; }
           const node = await inner.getNode(chosen.nodeId);
           if (node === undefined) continue; // removed through the raw store since the list: not in the live store, and not erased by this request
           matched++;
           try {
-            const done = await eraseNode(node, ctx, `eraseWhere ${id}`);
+            const reason = textMatch ? `eraseWhere ${id}: explicit text reproduction` : `eraseWhere ${id}`;
+            const done = await eraseNode(node, ctx, reason);
             if ("erased" in done) for (const n of done.erased) erased.add(n);
             else for (const n of done.held) held.set(n, done.finalAfter);
           } catch (err) {
@@ -701,7 +692,7 @@ export function govern(inner: MemoryStore, options: GovernOptions): MemoryStore 
             refused.push({ id: erasedIdHash(node.nodeId), policy: err.policy, reason: hashIdsIn(err.reason, named) });
           }
         }
-        const chosenErased = selected.filter((n) => erased.has(n.nodeId)).length;
+        const chosenErased = selected.filter(({ node }) => erased.has(node.nodeId)).length;
         const byId = (a: { id: string }, b: { id: string }) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
         const receipt = sealReceipt({
           format: RECEIPT_FORMAT,
@@ -710,12 +701,13 @@ export function govern(inner: MemoryStore, options: GovernOptions): MemoryStore 
           actor: ctx.actor,
           ...(ctx.audience === undefined ? {} : { audience: ctx.audience }),
           at: ctx.now.toISOString(),
+          ...(value === undefined ? {} : { textMatch: true as const }),
           matched,
           erased: { count: erased.size, matched: chosenErased, concluded: erased.size - chosenErased, ids: [...erased].map(erasedIdHash).sort() },
           refused: { count: refused.length, facts: refused.sort(byId) },
           heldInRecentlyDeleted: { count: held.size, facts: [...held].map(([n, finalAfter]) => ({ id: erasedIdHash(n), finalAfter })).sort(byId) },
           idHash: RECEIPT_ID_HASH,
-          outside: [...RECEIPT_OUTSIDE],
+          outside: erasureOutside(value !== undefined),
         });
         // Each erasure above has its own event; this one attests to the whole
         // request. Not atomic with them: a failure part-way leaves those events

@@ -58,6 +58,70 @@ async function seed(inner: MemoryStore) {
 const ids = (nodes: MemoryNode[]) => nodes.map((n) => n.nodeId).sort();
 
 describe.each(stores)("eraseWhere (%s)", (_label, make) => {
+  it("erases unlinked copies of an explicitly supplied value, including archived copies and their conclusions", async () => {
+    const { inner, store, audit } = setup(make);
+    const value = "Cedar 47";
+    const root = await inner.addNode(labelled(`Access phrase: ${value}`, { subject: "person-42" }));
+    const copy = await inner.addNode(labelled("The phrase to remember is CEDAR\n47.", {}, { retentionTier: "Archived" }));
+    const conclusion = await inner.addNode(makeDerived([copy.nodeId]));
+    const control = await inner.addNode(labelled("Unrelated preference: jasmine tea", {}));
+    const receipt = await store.eraseWhere(SUBJECT, { alsoContaining: value });
+    expect(receipt).toMatchObject({ textMatch: true, matched: 2, erased: { count: 3, matched: 2, concluded: 1 } });
+    expect(ids(await inner.listNodes())).toEqual([control.nodeId]);
+    expect(await store.searchNodes({ query: "jasmine" })).toEqual([control]);
+    expect(await store.searchNodes({ query: value })).toEqual([]);
+    for (const n of [root, copy, conclusion]) expect(await inner.getNode(n.nodeId)).toBeUndefined();
+    expect(audit.events).toContainEqual(expect.objectContaining({ purpose: "erase", outcome: "allowed", nodeIds: expect.arrayContaining([copy.nodeId]), reason: expect.stringContaining("text reproduction") }));
+    expect(JSON.stringify(receipt)).not.toContain(value);
+    expect(JSON.stringify(audit.events)).not.toContain(value);
+  });
+
+  it("applies visibility and erase policies to additional text matches", async () => {
+    const { inner, store } = setup(make, { policies: [
+      guardianMode({ guardians: ["g"] }),
+      { name: "hide-copy", beforeRead: (n) => n.contextualMetadata.hidden ? null : n.contextualMetadata.redact ? { ...n, content: { text: "redacted" } } : n },
+    ] });
+    const value = "Cedar 47";
+    const root = await inner.addNode(labelled(value, { subject: "person-42" }));
+    const hidden = await inner.addNode(labelled(value, { hidden: true }));
+    const redacted = await inner.addNode(labelled(value, { redact: true }));
+    const protectedCopy = await inner.addNode(labelled(value, {}, { provenance: "GuardianAdded" }));
+    const receipt = await store.eraseWhere(SUBJECT, { alsoContaining: value });
+    expect(receipt).toMatchObject({ matched: 2, erased: { count: 1 }, refused: { count: 1 } });
+    expect(receipt.refused.facts[0]?.id).toBe(erasedIdHash(protectedCopy.nodeId));
+    expect(await inner.getNode(root.nodeId)).toBeUndefined();
+    expect(ids(await inner.listNodes())).toEqual(ids([hidden, redacted, protectedCopy]));
+  });
+
+  it("rejects blank text matches before erasing anything", async () => {
+    const { inner, store } = setup(make);
+    const root = await inner.addNode(labelled("A fact", { subject: "person-42" }));
+    await expect(store.eraseWhere(SUBJECT, { alsoContaining: " \n " })).rejects.toThrow(/alsoContaining/);
+    expect(await inner.getNode(root.nodeId)).toEqual(root);
+  });
+
+  it("can repeat a label-only erasure with a value to reach any remaining copies", async () => {
+    const { inner, store } = setup(make);
+    await inner.addNode(labelled("Cedar 47", { subject: "person-42" }));
+    const copy = await inner.addNode(labelled("Remember Cedar 47", {}));
+    expect((await store.eraseWhere(SUBJECT)).erased.count).toBe(1);
+    expect(await inner.getNode(copy.nodeId)).toEqual(copy);
+    expect((await store.eraseWhere(SUBJECT, { alsoContaining: "Cedar 47" })).erased.count).toBe(1);
+    expect((await store.eraseWhere(SUBJECT, { alsoContaining: "Cedar 47" })).erased.count).toBe(0);
+  });
+
+  it("holds an explicitly matched copy in Recently deleted and purges it through policy", async () => {
+    const { inner, store } = setup(make, { bin: true });
+    const root = await inner.addNode(labelled("Cedar 47", { subject: "person-42" }));
+    const copy = await inner.addNode(labelled("Keep Cedar 47 in mind", {}));
+    const receipt = await store.eraseWhere(SUBJECT, { alsoContaining: "Cedar 47" });
+    expect(receipt.heldInRecentlyDeleted.count).toBe(2);
+    expect(await store.searchNodes({ query: "Cedar" })).toEqual([]);
+    if (!isRecentlyDeletedCapable(store)) throw new Error("expected Recently deleted");
+    expect((await store.purgeDeleted({ nodeIds: [root.nodeId, copy.nodeId], immediately: true })).purged.sort()).toEqual([root.nodeId, copy.nodeId].sort());
+    expect(await inner.listNodes()).toEqual([]);
+  });
+
   it("erases every fact carrying the labels, and what was concluded from them, and nothing else", async () => {
     const { inner, store } = setup(make);
     const { a, b, c, d, conclusion, deeper } = await seed(inner);
