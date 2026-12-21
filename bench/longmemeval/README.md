@@ -72,7 +72,7 @@ the same tokens would have cost at API prices (`notionalCostUsd` — not billed 
 | `--chain-of-note` | off | Questions marked as counting get the chain-of-note reader: a dated note for every relevant session, then the answer, in the same single call. **Not an official template**; the result file and each row say which reader a question got. |
 | `--reading con\|direct` | `con` | The official reader templates; `con` (reason step by step) is the one the LongMemEval README recommends. |
 | `--answerer claude\|command:<cmd>\|none` | `claude` | `command:` pipes the prompt into any command (a local model, say) and reads the answer from stdout. `none` runs retrieval only: no model is called. |
-| `--answer-model` / `--judge-model` | `sonnet` | Passed to `claude --model`. The model ids that actually answered are recorded. |
+| `--answer-model` / `--judge-model` | `sonnet` | Passed to `claude --model`; `sonnet` is the latest Sonnet the installed CLI knows (Sonnet 5.6 on 2.1.354). Always run with `--effort high`, because the model's own default changes between releases. The effort and the model ids that actually answered are recorded. |
 | `--judge claude\|command:<cmd>\|none` | `claude` | `none` writes the answers without judging them. |
 | `--concurrency N` | `4` | Questions in flight. |
 | `--resume` / `--fresh` | | Continue a partial run with identical settings, or discard it. |

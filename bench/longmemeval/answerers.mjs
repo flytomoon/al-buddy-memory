@@ -26,6 +26,12 @@ export const METERED_ENV = [
 /** A neutral system prompt in place of the CLI's own coding-agent one; the official runs send none. */
 export const DEFAULT_SYSTEM_PROMPT = "You are a helpful assistant.";
 
+/**
+ * Always passed, never left to the model: Sonnet 5.5 defaulted to high effort, Sonnet 5.6 to
+ * medium, so a reader or judge on the default would change with the model release.
+ */
+export const DEFAULT_EFFORT = "high";
+
 /** A run-level stop must bypass per-question retries and suppress the score. */
 export class BenchmarkStopError extends Error {}
 
@@ -141,7 +147,7 @@ export function claudeCli({
   model,
   command = ["claude"],
   system = DEFAULT_SYSTEM_PROMPT,
-  effort,
+  effort = DEFAULT_EFFORT,
   timeoutMs = 300_000,
   retries = 2,
   retryDelayMs = 10_000,
@@ -154,7 +160,7 @@ export function claudeCli({
   // plugins (--safe-mode), nothing saved as a session. The prompt goes in on stdin.
   const args = ["-p", "--output-format", "json", "--tools", "", "--safe-mode", "--strict-mcp-config", "--no-session-persistence", "--system-prompt", system];
   if (model) args.push("--model", model);
-  if (effort) args.push("--effort", effort);
+  args.push("--effort", effort);
   const childEnv = subscriptionEnv(env);
   return {
     kind: "claude-cli",
@@ -163,7 +169,7 @@ export function claudeCli({
       requestedModel: model ?? "(CLI default)",
       command: [...command, ...args.map((a) => (a === system ? "<system prompt>" : a === "" ? '""' : a))].join(" "),
       systemPrompt: system,
-      ...(effort ? { effort } : {}),
+      effort,
       billing: "Claude subscription; the child environment has no API key, auth token or cloud-provider switch, and no chat channel's variables (TELEGRAM_STATE_DIR, TELEGRAM_*)",
     }),
     async complete(prompt) {
@@ -206,8 +212,8 @@ export function shellCommand(cmd, { timeoutMs = 300_000, retries = 1, retryDelay
 
 /**
  * `claude` (the default), `command:<shell command>`, or `none`. `model`,
- * `effort` and `system` (the system prompt; default DEFAULT_SYSTEM_PROMPT)
- * only apply to `claude`.
+ * `effort` (default DEFAULT_EFFORT) and `system` (the system prompt; default
+ * DEFAULT_SYSTEM_PROMPT) only apply to `claude`.
  */
 export function answererFromSpec(spec, { model, effort, system, claudeCommand, claudeOptions } = {}) {
   if (spec === "none") return null;

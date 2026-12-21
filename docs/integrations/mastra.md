@@ -16,7 +16,7 @@ export const helper = new Agent({
   id: "helper",
   name: "helper",
   instructions: "You are a helpful assistant.",
-  model: "anthropic/claude-sonnet-5",
+  model: "anthropic/claude-sonnet-5-6",
   inputProcessors: [alBuddyMemoryProcessor(memory)],   // recall before each turn
   tools: alBuddyMemoryTools(memory),                    // remember, recall, invalidate, explain
 });

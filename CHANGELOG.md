@@ -17,6 +17,11 @@ earlier were GitHub releases only.
   (`vectorSearch: "flyhash"`) for faster warm vector recall with exact cosine
   reranking. Exact vector search is the default.
 
+- **Benchmarks: Claude readers and judges always run at high effort** (`bench/longmemeval`,
+  `bench/locomo`). The CLI's `sonnet` is now Sonnet 5.6, whose default effort is medium where
+  Sonnet 5.5's was high, so `--effort high` is passed explicitly and recorded in the result file.
+  A partial run started before this change cannot be resumed. The AI SDK and Mastra examples name
+  Sonnet 5.6. Measurement and docs only: nothing in the library changes.
 - **Benchmark: the event study waits out a usage limit** (`bench/longmemeval/event-study.mjs
   --wait-on-limit N`). An arm stopped by a subscription usage limit is resumed after N minutes, at
   most 24 times; any other failure still stops the study. `run.mjs` now exits 3 when a usage limit
