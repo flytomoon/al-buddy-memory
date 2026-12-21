@@ -125,6 +125,31 @@ per conclusion. A proposed contradiction needs an exact quote from one of those 
 conclusion is retracted. Retractions await acknowledgement in session context; call the
 `confirm_retraction` MCP tool with the fact id to clear the review flag while preserving history.
 
+### 8b.1. Derived search keys
+
+`recordDerivedKey(store, { sourceNodeId, text, quote })` records caller-supplied
+search text for one raw node (a node with no derived sources and provenance other
+than AIInferred). The named source must be available and the nonempty quote must
+occur in its text under the whitespace rule of §8b. No model is called.
+
+A key is an ordinary AIInferred node with `contextualMetadata.derivedKey: true`,
+one source in `derivedFrom`, and its quote in `evidence`. It inherits the source's
+type, privacy, retention, valid-time interval, confidence, labels and
+`untrustedSources` tag. The existing index searches the key's `content.text` for
+keywords and, when embedded like other nodes, vector similarity.
+
+In `HybridRetriever.recall`, a key hit contributes its raw source to the ranked
+list. Both must pass the recall scope and neither may carry an untrusted-sources
+tag. A key with unavailable raw evidence contributes no hit. Multiple hits on
+the same raw node within a ranked list count once. Reranking and access
+accounting operate on the returned raw node. Keys are excluded from duplicate
+detection and the standing memory block. The store's low-level node operations
+still expose the key records for inspection and export.
+
+The cascade in §8a applies to keys through the same `derivedFrom` field. When the
+source is invalidated its live keys are retracted, and when it is erased its keys
+are erased with it.
+
 ### 8c. Mental models: standing questions with answers kept current (0.7.0)
 
 A mental model is a question asked often enough that its answer should be ready before anyone asks.

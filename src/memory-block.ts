@@ -1,4 +1,5 @@
 import type { MemoryNode, MemoryNodeType, MemoryStore } from "./types/memory.js";
+import { isDerivedKey } from "./derived-keys.js";
 
 /**
  * Render a project's "memory block" — the dense digest loaded into an agent's
@@ -36,7 +37,7 @@ export async function renderMemoryBlock(
     validAt: now,
     ...(scope.groups && scope.groups.length > 0 && { tags: scope.groups.map((g) => `group:${g}`) }),
   });
-  const nodes = candidates.filter((n) => !isUntrustedTagged(n)).slice(0, limit);
+  const nodes = candidates.filter((n) => !isUntrustedTagged(n) && !isDerivedKey(n)).slice(0, limit);
 
   const header = `# Memory block — ${project}`;
   // Data-envelope framing (security): the block is concatenated into the system

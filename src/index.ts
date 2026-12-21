@@ -38,6 +38,8 @@ export type { PinInput, PinnedBlock } from "./pinned.js";
 export { consolidate, listConsolidations, undoConsolidation } from "./consolidation.js";
 export type { ConsolidateOptions, ConsolidationReport, ConsolidatedFact, ConsolidationRun, DerivedFact, RawExcerpt, Retraction, UndoConsolidationReport } from "./consolidation.js";
 export { DERIVED_FROM, derivedFromOf, dependentsOf } from "./derived.js";
+export { DERIVED_KEY, isDerivedKey, recordDerivedKey } from "./derived-keys.js";
+export type { DerivedKeyInput } from "./derived-keys.js";
 export { EVIDENCE, evidenceOf, quoteHolds, verifyDerived, confirmTranscriptRetraction } from "./evidence.js";
 export type { EvidenceQuote, VerifyReport, VerifyOptions, TranscriptContradiction } from "./evidence.js";
 export { recordRecallHits, recallCount, RecallRecordingError } from "./access.js";
