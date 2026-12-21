@@ -9,6 +9,8 @@ import { matchesFilter, MAX_QUERY_TOKENS, queryTokens, type NodeFilter } from ".
 import { analyzeQuery, inWindows, keywordsOf, type QueryCues } from "./query-cues.js";
 import { rerankTexts, type Reranker } from "./reranker.js";
 import { STATE, STATE_TAG } from "./state.js";
+import { isDerivedKey, rawSourceForKey } from "./derived-keys.js";
+import { isUntrustedTagged } from "./memory-block.js";
 import { FlyHashIndex, FLY_HASH_MIN_DIMENSIONS, FLY_HASH_MIN_ROWS } from "./retrieval/fly-hash.js";
 
 /**
@@ -211,7 +213,7 @@ export class HybridRetriever {
 
     if (!cues) {
       // Keyword list — BM25-ordered by the store.
-      addList(await this.store.searchNodes({ ...filter, query: ownKeywords, limit: basePool }));
+      addList(await this.keywordCandidates(ownKeywords, filter, basePool));
       // Vector list — exact cosine order over the selected vectors.
       addList((await this.vectorCandidates(query, filter, basePool)).map((v) => v.node));
     } else {
@@ -228,7 +230,7 @@ export class HybridRetriever {
         // The query itself is searched exactly as recall without `expand` searches
         // it, so expanding can only add to what plain recall finds; what it reads
         // out of the query is searched by content words alone.
-        addRelevance(await this.store.searchNodes({ ...filter, query: i === 0 ? ownKeywords : keywordsOf(q), limit: pool }));
+        addRelevance(await this.keywordCandidates(i === 0 ? ownKeywords : keywordsOf(q), filter, pool));
         const vector = vectors[i];
         if (vector) addRelevance((await this.vectorCandidatesFor(vector, filter, pool)).map((v) => v.node));
       }
@@ -236,14 +238,14 @@ export class HybridRetriever {
       // its content words, so the things it names last are searched at all —
       // unless its own search above already was that one.
       const long = (query.match(/[\p{L}\p{N}]+/gu) ?? []).length > MAX_QUERY_TOKENS;
-      if (long && !options.contentWords && keywordsOf(query)) addRelevance(await this.store.searchNodes({ ...filter, query: keywordsOf(query), limit: pool }));
+      if (long && !options.contentWords && keywordsOf(query)) addRelevance(await this.keywordCandidates(keywordsOf(query), filter, pool));
       relevanceWeight = Math.max(1, lists);
     }
 
     if (options.stateIntent) {
       const queryWords = new Set(queryTokens(keywordsOf(query) || query).map((w) => w.toLowerCase()));
       const states = (await this.store.searchNodes({ tags: [STATE_TAG], validAt, limit: Number.POSITIVE_INFINITY }))
-        .filter((n) => matchesFilter(n, filter))
+        .filter((n) => !isDerivedKey(n) && matchesFilter(n, filter))
         .map((node) => {
           const meta = node.contextualMetadata[STATE] as { subject?: unknown; aspect?: unknown } | undefined;
           const aspect = typeof meta?.aspect === "string" ? meta.aspect : "";
@@ -304,7 +306,7 @@ export class HybridRetriever {
   async findDuplicate(text: string): Promise<MemoryNode | undefined> {
     if (!this.embedder) return undefined;
     const validAt = new Date().toISOString();
-    const candidates = await this.vectorCandidates(text, { validAt }, CANDIDATE_POOL, false);
+    const candidates = await this.vectorCandidates(text, { validAt }, CANDIDATE_POOL, true);
     const top = candidates[0];
     return top !== undefined && top.similarity >= DUPLICATE_THRESHOLD ? top.node : undefined;
   }
@@ -335,23 +337,52 @@ export class HybridRetriever {
     return this.store.updateNode(nodeId, { confidenceWeight }, "reinforced");
   }
 
+  /** Key hits may only contribute the visible, in-scope raw source. The
+   * standing-context trust rule applies to keys and to their current sources.
+   * Ordinary direct recall keeps its existing trust semantics.
+   */
+  private async resolveKey(key: MemoryNode, filter: NodeFilter): Promise<MemoryNode | undefined> {
+    if (isUntrustedTagged(key)) return undefined;
+    const source = await rawSourceForKey(this.store, key);
+    return source && matchesFilter(source, filter) && !isUntrustedTagged(source) ? source : undefined;
+  }
+
+  private async keywordCandidates(query: string, filter: NodeFilter, pool: number): Promise<MemoryNode[]> {
+    const first = await this.store.searchNodes({ ...filter, query, limit: pool });
+    if (!first.some(isDerivedKey)) return first;
+    // A page of aliases may resolve to one source, or to none. Fill the pool
+    // with distinct raw hits before fusing, preserving the index's order.
+    const hits = new Map<string, MemoryNode>();
+    let page = first;
+    while (page.length > 0) {
+      for (const node of page) {
+        const hit = isDerivedKey(node) ? await this.resolveKey(node, filter) : node;
+        if (hit && !hits.has(hit.nodeId)) hits.set(hit.nodeId, hit);
+        if (hits.size === pool) return [...hits.values()];
+      }
+      if (page.length < pool) break;
+      page = await this.store.searchNodes({ ...filter, query, limit: pool, after: page[page.length - 1]!.nodeId });
+    }
+    return [...hits.values()];
+  }
+
   private async vectorCandidates(
     query: string,
     filter: NodeFilter,
     pool = CANDIDATE_POOL,
-    approximate = true,
+    forDuplicate = false,
   ): Promise<{ node: MemoryNode; similarity: number }[]> {
     if (!this.embedder) return [];
     const [queryVector] = await this.embedder.embed([query]);
     if (!queryVector) return [];
-    return this.vectorCandidatesFor(queryVector, filter, pool, approximate);
+    return this.vectorCandidatesFor(queryVector, filter, pool, forDuplicate);
   }
 
   private async vectorCandidatesFor(
     queryVector: number[],
     filter: NodeFilter,
     pool: number,
-    approximate = true,
+    forDuplicate = false,
   ): Promise<{ node: MemoryNode; similarity: number }[]> {
     if (!this.embedder) return [];
     const snapshot = await this.embeddingsFor(this.embedder.model);
@@ -366,7 +397,7 @@ export class HybridRetriever {
     const version = this.embedder.modelVersion;
     const dimensions = this.embedder.dimensions;
     const eligible = (e: EmbeddingVector) => e.modelVersion === version && e.dimensions === dimensions && e.vector.length === queryVector.length;
-    if (approximate && this.opts.vectorSearch === "flyhash" && snapshot.rows.length >= FLY_HASH_MIN_ROWS &&
+    if (!forDuplicate && this.opts.vectorSearch === "flyhash" && snapshot.rows.length >= FLY_HASH_MIN_ROWS &&
         dimensions >= FLY_HASH_MIN_DIMENSIONS && queryVector.length === dimensions) {
       if (snapshot.flyHash?.version !== version || snapshot.flyHash?.dimensions !== dimensions) {
         const rows = snapshot.rows.filter(eligible);
@@ -377,11 +408,11 @@ export class HybridRetriever {
       }
       const candidates = snapshot.flyHash.index?.candidates(queryVector);
       if (candidates && candidates.length >= pool) {
-        const hits = await this.rankVectors(queryVector, candidates, filter, pool);
+        const hits = await this.rankVectors(queryVector, candidates, filter, pool, forDuplicate);
         if (hits.length === pool) return hits;
       }
     }
-    return this.rankVectors(queryVector, snapshot.rows.filter(eligible), filter, pool);
+    return this.rankVectors(queryVector, snapshot.rows.filter(eligible), filter, pool, forDuplicate);
   }
 
   private async rankVectors(
@@ -389,6 +420,7 @@ export class HybridRetriever {
     embeddings: EmbeddingVector[],
     filter: NodeFilter,
     pool: number,
+    forDuplicate: boolean,
   ): Promise<{ node: MemoryNode; similarity: number }[]> {
     const scored = embeddings
       .map((e) => ({ nodeId: e.nodeId, similarity: cosineSimilarity(queryVector, e.vector) }))
@@ -407,6 +439,7 @@ export class HybridRetriever {
     // per candidate): as many as could still make the pool, then the rest of
     // the boundary's tie group. The walk over them is the same.
     const out: { node: MemoryNode; similarity: number }[] = [];
+    const seen = new Set<string>();
     const store = this.store;
     let next = 0;
     walk: while (next < scored.length) {
@@ -437,7 +470,12 @@ export class HybridRetriever {
         // Same boundary as searchNodes: in scope, currently valid, never Sealed,
         // never Archived / PendingDeletion unless the scope names them.
         if (!matchesFilter(node, filter)) continue;
-        out.push({ node, similarity });
+        // Key similarity ranks its source for recall, but cannot establish
+        // that new testimony duplicates that source's actual words.
+        const hit = isDerivedKey(node) ? (forDuplicate ? undefined : await this.resolveKey(node, filter)) : node;
+        if (!hit || seen.has(hit.nodeId)) continue;
+        seen.add(hit.nodeId);
+        out.push({ node: hit, similarity });
       }
     }
     const now = Date.now();
