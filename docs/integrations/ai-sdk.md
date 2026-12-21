@@ -13,7 +13,7 @@ import { alBuddyMemoryMiddleware, alBuddyMemoryTools, openAgentMemory } from "al
 const { store, close } = openAgentMemory("./brain.db"); // governed and audited
 const memory = { store, agent: "support-bot", app: "my-app" };
 const { text } = await generateText({
-  model: wrapLanguageModel({ model: gateway("anthropic/claude-sonnet-5"), middleware: alBuddyMemoryMiddleware(memory) }),
+  model: wrapLanguageModel({ model: gateway("anthropic/claude-sonnet-5.6"), middleware: alBuddyMemoryMiddleware(memory) }),
   tools: alBuddyMemoryTools(memory),                    // remember, recall, invalidate, explain
   stopWhen: isStepCount(5),
   prompt: "Dana prefers email over phone calls — remember that.",

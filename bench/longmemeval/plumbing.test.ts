@@ -67,11 +67,11 @@ describe("the claude -p answerer — the subscription, never a metered key", () 
     const answer = await answerer.complete("What city do I live in?");
     const seen = JSON.parse(answer.text);
     expect(seen.input).toBe("What city do I live in?");
-    expect(seen.argv).toEqual(["-p", "--output-format", "json", "--tools", "", "--safe-mode", "--strict-mcp-config", "--no-session-persistence", "--system-prompt", "You are a helpful assistant.", "--model", "sonnet"]);
+    expect(seen.argv).toEqual(["-p", "--output-format", "json", "--tools", "", "--safe-mode", "--strict-mcp-config", "--no-session-persistence", "--system-prompt", "You are a helpful assistant.", "--model", "sonnet", "--effort", "high"]);
     expect(seen.present).toEqual([]);
     expect(seen.keep).toBe("kept");
     expect(answer).toMatchObject({ modelIds: ["stub-model-1"], usage: { input_tokens: 5 }, notionalCostUsd: 0.002 });
-    expect(answerer.describe()).toMatchObject({ kind: "claude-cli", requestedModel: "sonnet", systemPrompt: "You are a helpful assistant." });
+    expect(answerer.describe()).toMatchObject({ kind: "claude-cli", requestedModel: "sonnet", effort: "high", systemPrompt: "You are a helpful assistant." });
   });
 
   it("retries a failed call, but not a usage limit", async () => {
@@ -122,7 +122,8 @@ describe("other answerers", () => {
 
   it("chosen by name on the command line", () => {
     expect(answererFromSpec("none")).toBeNull();
-    expect(answererFromSpec("claude", { model: "opus" }).describe()).toMatchObject({ kind: "claude-cli", requestedModel: "opus" });
+    expect(answererFromSpec("claude", { model: "opus" }).describe()).toMatchObject({ kind: "claude-cli", requestedModel: "opus", effort: "high" });
+    expect(answererFromSpec("claude", { model: "opus", effort: "low" }).describe()).toMatchObject({ effort: "low", command: expect.stringMatching(/--effort low$/) });
     expect(answererFromSpec("command:ollama run some-model").describe()).toEqual({ kind: "command", command: "ollama run some-model" });
     expect(() => answererFromSpec("openai")).toThrow(/Unknown answerer/);
   });

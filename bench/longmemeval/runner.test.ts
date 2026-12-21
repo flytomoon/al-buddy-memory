@@ -304,12 +304,17 @@ describe("LongMemEval harness — one question end to end, and a run", () => {
     const reading = { now: 0, most: 0 };
     const enter = (c: { now: number; most: number }) => ((c.now += 1), (c.most = Math.max(c.most, c.now)));
     const countingReranker = { model: "counting", score: async (_q: string, ps: string[]) => (enter(inside), await sleep(20), (inside.now -= 1), ps.map(() => 0)) };
-    const countingReader = { ...reader("x"), complete: async (p: string) => (enter(reading), await sleep(40), (reading.now -= 1), reader("x").complete(p)) };
-    const rows = await runInstances(lib, ["a", "b", "c", "d"].map((id) => instance({ question_id: id })), { reranker: countingReranker, answerer: countingReader }, { concurrency: 4 });
+    // A reader waits for a second one to arrive, not for a fixed time the next question's build and recall
+    // must beat: on a loaded machine they do not. If readers never overlap, giving up fails the last check.
+    let overlapped = () => {};
+    const overlap = new Promise<void>((resolve) => (overlapped = resolve));
+    const giveUp = setTimeout(overlapped, 10_000);
+    const countingReader = { ...reader("x"), complete: async (p: string) => (enter(reading) > 1 && overlapped(), await overlap, (reading.now -= 1), reader("x").complete(p)) };
+    const rows = await runInstances(lib, ["a", "b", "c", "d"].map((id) => instance({ question_id: id })), { reranker: countingReranker, answerer: countingReader }, { concurrency: 4 }).finally(() => clearTimeout(giveUp));
     expect(rows).toHaveLength(4);
     expect(inside.most).toBe(1);
     expect(reading.most).toBeGreaterThan(1);
-  });
+  }, 20_000);
 
   it("--content-words reaches recall as its option", async () => {
     expect(fastPathOptions({ contentWords: true })).toEqual({ options: { contentWords: true }, text: ", contentWords: true" });

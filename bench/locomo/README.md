@@ -77,7 +77,7 @@ row stop the run. The last line printed is always `RESULT: …`.
 | `--recall-pool N` | `100` | How many memories one recall returns, half from each list. |
 | `--reading c25\|memos` | `c25` | The answer prompt (below). |
 | `--answerer claude\|command:<cmd>\|none` | `claude` | `none` runs retrieval only. |
-| `--answer-model`, `--judge-model` | `sonnet` | Passed to the CLI. |
+| `--answer-model`, `--judge-model` | `sonnet` | Passed to the CLI, always with `--effort high`, as in `bench/longmemeval`. |
 | `--judge claude\|command:<cmd>\|none` | `claude` | |
 | `--concurrency N` | `4` | Answers and verdicts in flight. Memory building and recall go one at a time. |
 | `--wait-on-limit N` | `0` (stop) | At a usage limit, wait N minutes and carry on, at most 12 times. |
