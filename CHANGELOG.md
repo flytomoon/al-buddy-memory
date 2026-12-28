@@ -13,6 +13,9 @@ earlier were GitHub releases only.
 
 ### Added
 
+- `quarantineOrigin` withdraws facts from a recorded origin and the conclusions
+  built on them. It returns the affected ids and recorded reasons for review.
+
 - `HybridRetriever` supports an opt-in FlyHash candidate index
   (`vectorSearch: "flyhash"`) for faster warm vector recall with exact cosine
   reranking. Exact vector search is the default.

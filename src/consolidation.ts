@@ -13,6 +13,9 @@
 import { isMentalModelNode } from "./mental-models.js";
 import { compareBinary, compareRecency, learnedAt } from "./decay.js";
 import { EVIDENCE, evidenceProblem, type EvidenceQuote } from "./evidence.js";
+import { dependentsOf, derivedFromOf, isLiveAt, sourceRetraction } from "./derived.js";
+import { inProcessLock } from "./governance/governed-store.js";
+import { originSelector, type Origin } from "./provenance.js";
 import { canonicalInstant, instantMs } from "./instant.js";
 import { PRIVACY_CLASSIFICATIONS, RETENTION_TIERS } from "./types/memory.js";
 import type { MemoryNode, MemoryStore, NewMemoryNode } from "./types/memory.js";
@@ -111,6 +114,7 @@ export async function consolidate(store: MemoryStore, opts: ConsolidateOptions):
   const sinceMs = instantMs(canonicalInstant(opts.since, "since"));
   const raw = all
     .filter((n) => n.provenance !== "AIInferred") // derived facts are never re-derived
+    .filter((n) => !quarantined(n))
     .filter((n) => !isMentalModelNode(n)) // a standing question is not something that happened
     .filter((n) => n.privacyClassification !== "Sealed")
     .filter((n) => instantMs(createdAt(n)) >= sinceMs)
@@ -186,7 +190,17 @@ export async function consolidate(store: MemoryStore, opts: ConsolidateOptions):
       for (const src of sources) {
         await store.addEdge({ sourceNodeId: saved.nodeId, targetNodeId: src, relationshipType: "Reinforcement", strength: node.confidenceWeight, provenance: "AIInferred" });
       }
-      saved = await store.updateNode(saved.nodeId, { validTo: null, contextualMetadata: node.contextualMetadata });
+      // A proposal may have been in flight when its source was quarantined.
+      // Check before activation, under the same lock as quarantine on this handle.
+      const pendingId = saved.nodeId;
+      saved = await inProcessLock.withLock(store, async () => {
+        for (const id of sources) {
+          const fresh = await store.getNode(id);
+          if (!fresh) throw new Error(`source ${id} is no longer available`);
+          if (quarantined(fresh)) throw new Error(`source ${id} was quarantined`);
+        }
+        return store.updateNode(pendingId, { validTo: null, contextualMetadata: node.contextualMetadata });
+      });
     } catch (err) {
       const why = `evidence could not be recorded: ${err instanceof Error ? err.message : String(err)}`;
       // Already retracted; all that is left is to say why, and even that is
@@ -207,9 +221,11 @@ export async function consolidate(store: MemoryStore, opts: ConsolidateOptions):
     // before the model ran erased whatever changed in between, such as an
     // invalidation's receipts (review 2026-09-22).
     for (const n of raw) {
-      const fresh = await store.getNode(n.nodeId);
-      if (!fresh) continue;
-      await store.updateNode(n.nodeId, { contextualMetadata: { ...fresh.contextualMetadata, [CONSOLIDATED_MARK]: opts.model } }, "summarized");
+      await inProcessLock.withLock(store, async () => {
+        const fresh = await store.getNode(n.nodeId);
+        if (!fresh || quarantined(fresh)) return;
+        await store.updateNode(n.nodeId, { contextualMetadata: { ...fresh.contextualMetadata, [CONSOLIDATED_MARK]: opts.model } }, "summarized");
+      });
     }
   }
   return report;
@@ -248,6 +264,64 @@ export interface ConsolidationRun {
 function readRetraction(n: MemoryNode): Retraction | null {
   const r = n.contextualMetadata["retraction"] as Partial<Retraction> | undefined;
   return r && typeof r.at === "string" && typeof r.by === "string" && typeof r.reason === "string" ? { at: r.at, by: r.by, reason: r.reason } : null;
+}
+
+function quarantined(node: MemoryNode): boolean {
+  return node.validTo !== null && readRetraction(node)?.by === "quarantineOrigin";
+}
+
+export interface QuarantineEntry {
+  nodeId: string;
+  reason: string;
+}
+
+/**
+ * Withdraw facts written by one agent id or matching all supplied origin fields.
+ * Returns the recorded reasons for newly withdrawn, visible facts and conclusions.
+ * Each store update includes its own cascade. A refusal rejects the call, and a
+ * retry can finish any remaining sources without rewriting earlier receipts.
+ */
+export async function quarantineOrigin(
+  store: MemoryStore,
+  origin: string | Origin,
+  opts: { now?: () => Date; reason?: string } = {},
+): Promise<QuarantineEntry[]> {
+  const matches = originSelector(origin);
+  const reason = opts.reason?.trim() || `quarantined origin: ${JSON.stringify(origin)}`;
+  return inProcessLock.withLock(store, async () => {
+    const at = (opts.now ?? (() => new Date()))().toISOString();
+    const nodes = await store.listNodes();
+    const roots = new Set(nodes.filter((node) => matches(node.contextualMetadata)).map((node) => node.nodeId));
+    if (roots.size === 0) return [];
+    const affected = new Set([...roots, ...dependentsOf([...roots], nodes)]);
+    const trace: QuarantineEntry[] = [];
+    for (const original of nodes) {
+      if (!affected.has(original.nodeId) || !isLiveAt(original, at)) continue;
+      // A previous update may already have withdrawn this node, including one
+      // shared by several sources. Read the store's receipt before writing.
+      let node = await store.getNode(original.nodeId);
+      if (!node) throw new Error(`quarantineOrigin: ${original.nodeId} is no longer available`);
+      if (isLiveAt(node, at)) {
+        // Moving a scheduled end earlier does not trigger the store's cascade.
+        // Also reach live conclusions imported after their source had ended.
+        const direct = roots.has(node.nodeId);
+        const source = direct ? undefined : derivedFromOf(node).find((id) => affected.has(id));
+        if (direct ? !matches(node.contextualMetadata) : source === undefined) {
+          throw new Error(`quarantineOrigin: provenance changed for ${node.nodeId}, retry the quarantine`);
+        }
+        const retraction: Retraction = source === undefined
+          ? { at, by: "quarantineOrigin", reason }
+          : sourceRetraction(source, at);
+        node = await store.updateNode(node.nodeId, {
+          validTo: at, contextualMetadata: { ...node.contextualMetadata, retraction },
+        });
+      }
+      const receipt = readRetraction(node);
+      if (node.validTo !== at || !receipt) throw new Error(`quarantineOrigin: missing retraction for ${node.nodeId}`);
+      trace.push({ nodeId: node.nodeId, reason: receipt.reason });
+    }
+    return trace;
+  });
 }
 
 function isDerived(n: MemoryNode): boolean {

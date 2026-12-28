@@ -87,6 +87,27 @@ export interface Origin {
 
 const ORIGIN_FIELDS = ["app", "appVersion", "agent", "channel", "model", "modelClaimed", "via"] as const;
 
+/** Match every supplied field exactly. A bare id identifies an agent. */
+export function originSelector(origin: string | Origin): (metadata: Record<string, unknown>) => boolean {
+  const fields = typeof origin === "string" ? { agent: origin } : origin;
+  if (!fields || typeof fields !== "object" || Array.isArray(fields)) {
+    throw new Error("quarantineOrigin requires an agent id or an origin");
+  }
+  const entries = Object.entries(fields);
+  // Dropping an unknown field or a blank would silently widen the quarantine.
+  // A self-reported model name is not a verified identity.
+  if (!entries.length || entries.some(([key, value]) =>
+    !ORIGIN_FIELDS.some((field) => field === key && field !== "modelClaimed") ||
+    typeof value !== "string" || !value.trim()
+  )) {
+    throw new Error("quarantineOrigin requires nonblank origin fields other than modelClaimed");
+  }
+  return (metadata) => {
+    const recorded = readOrigin(metadata);
+    return recorded !== null && entries.every(([key, value]) => recorded[key as keyof Origin] === value);
+  };
+}
+
 /** Only the fields the writer actually knew — or undefined when it knew none. */
 export function knownOrigin(origin: Origin | undefined): Origin | undefined {
   const known = Object.fromEntries(Object.entries(origin ?? {}).filter(([, v]) => typeof v === "string" && v !== ""));
