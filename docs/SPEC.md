@@ -107,6 +107,24 @@ what still holds. And `restoreNode` never cascades: an import restores a store's
 written, conclusions and retractions included. Every `MemoryStore` must behave this way; the
 conformance cases are in `src/derived-conformance.spec.ts`.
 
+#### Withdrawing a source by origin
+
+`quarantineOrigin(store, { app: "calendar", agent: "importer" }, { reason: "Incorrect timetable" })`
+matches every supplied field exactly against `contextualMetadata.origin`. A string selects
+the `agent` id. Empty selectors, blank values, unknown fields and the self-reported
+`modelClaimed` field are rejected.
+
+The call sets `validTo` on matching facts and their transitive conclusions, including
+facts with a later scheduled end. Earlier retirements keep their history. The returned
+list contains one `{ nodeId, reason }` for each newly withdrawn fact visible to the caller.
+`explainFact` shows the original text and recorded retraction. A later consolidation pass
+skips raw facts withdrawn by quarantine.
+
+Each update runs through the supplied store and its policies. A failure rejects the call.
+Earlier updates can already have committed, so retry with the same selector to finish
+the remaining work. The operation covers existing facts. Run it again after new imports
+from that origin.
+
 ### 8b. A conclusion carries its evidence (0.6.0)
 
 A derived fact records the words it rests on: `contextualMetadata.evidence` is an array of
