@@ -10,7 +10,7 @@ Import the memory export at: $ARGUMENTS
 2. Run:
 
    ```
-   npx -y --package=al-buddy-memory@0.12.0 al-buddy-memory import <file>
+   npx -y --package=al-buddy-memory@0.13.0 al-buddy-memory import <file>
    ```
 
 3. Report its one-line result (facts and links imported, any skipped, and into which database). Facts this store already holds in a newer state are skipped and counted; identical ones are no-ops, so running it again changes nothing. If it refuses the file, show the reason; nothing was written.
