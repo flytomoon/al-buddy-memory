@@ -154,5 +154,5 @@ Next, by hand:
   1. Wait for the "release" workflow (gh run list) — it stages ${target} on npm with provenance.
   2. Approve it: npmjs.com → al-buddy-memory → Staged Packages → Approve (2FA), or \`npm stage approve\`.
   3. Then: npm run release:pin   (moves the README install line and the Claude Code plugin to ${target} once npm serves it)
-  4. Then list ${target} in the MCP Registry, from main: mcp-publisher login github && mcp-publisher publish
-     (the registry checks npm's ${target} for mcpName, so never before step 2 — CONTRIBUTING.md "Releasing")`);
+  Its push starts the "registry" workflow, which lists ${target} in the MCP Registry
+     (after step 2 only: the registry checks npm's ${target} for mcpName; CONTRIBUTING.md "Releasing")`);

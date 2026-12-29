@@ -1,0 +1,40 @@
+# Lists the released version in the MCP Registry. It starts when `npm run release:pin` pushes the
+# plugin's new version, which happens only after npm serves that version. GitHub's own identity
+# for this workflow is the sign-in, so no token is stored and nobody has to log in.
+name: registry
+on:
+  push:
+    branches: [main]
+    paths: ["plugin/.mcp.json"]
+  workflow_dispatch:
+permissions:
+  contents: read
+  id-token: write
+concurrency: { group: registry, cancel-in-progress: false }
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      TOOL_VERSION: v1.8.56
+      TOOL_SHA256: 77c28e5c57fc342ed075ad46b0403de730732fe44f3b184dec49f83d2887617c
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check that npm serves this version
+        run: |
+          version=$(jq -r .version server.json)
+          test "$(npm view "al-buddy-memory@$version" version)" = "$version"
+      - name: Install the registry's publisher
+        run: |
+          curl -fsSL -o /tmp/publisher.tar.gz "https://github.com/modelcontextprotocol/registry/releases/download/$TOOL_VERSION/mcp-publisher_linux_amd64.tar.gz"
+          echo "$TOOL_SHA256  /tmp/publisher.tar.gz" | sha256sum -c -
+          mkdir -p /tmp/publisher
+          tar -xzf /tmp/publisher.tar.gz -C /tmp/publisher mcp-publisher
+      - name: Publish, unless this version is already listed
+        run: |
+          name=$(jq -r .name server.json)
+          version=$(jq -r .version server.json)
+          listed=$(curl -fsS --get --data-urlencode "search=$name" https://registry.modelcontextprotocol.io/v0/servers |
+            jq --arg n "$name" --arg v "$version" '[.servers[].server | select(.name == $n and .version == $v)] | length')
+          if [ "$listed" != 0 ]; then echo "$version is already listed."; exit 0; fi
+          /tmp/publisher/mcp-publisher login github-oidc
+          /tmp/publisher/mcp-publisher publish

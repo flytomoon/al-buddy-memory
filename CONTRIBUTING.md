@@ -56,11 +56,7 @@ already pushed by then). The job's label is `com.al-buddy.memory-connector` unle
 prints nothing.
 
 The release also moves `server.json` — the [MCP Registry](https://registry.modelcontextprotocol.io)
-entry — to the new version. The registry reads `mcpName` from that version on npm, so list it
-only after npm serves it, from `main` with [`mcp-publisher`](https://github.com/modelcontextprotocol/registry)
-installed:
-
-```
-mcp-publisher login github   # device flow: open the URL it prints, enter the code, as flytomoon
-mcp-publisher publish        # reads ./server.json
-```
+entry — to the new version. The registry reads `mcpName` from that version on npm, so
+it is listed only after npm serves it. `release:pin` takes care of that: its push starts the
+`registry` workflow (`.github/workflows/registry.yml`), which checks npm and publishes with GitHub's
+own identity, so no sign-in or token is needed. To run it by hand: `gh workflow run registry`.
