@@ -204,6 +204,15 @@ describe("docs — the claims a reader will check", () => {
     const stale = json("2026-11-12-stale-facts.json").summary["current-state"].now;
     expect(row("Stale facts")).toContain(`(${stale.n} questions about now) | **${pct(stale.currentAt1)}** get the current value first, with states recorded through \`recordState\``);
     expect(section).toContain("node bench/stale-facts/run.mjs --embedder local\n");
+
+    // Which library version each score ran on, and that LoCoMo's settings are not what a caller gets by default.
+    const flat = section.replace(/\s+/g, " ");
+    expect([run.library.version, json("2026-11-12-stale-facts.json").library.version, ...parts.map((p) => p.library.version)]).toEqual(["0.8.3", "0.12.0", "0.13.0", "0.13.0"]);
+    expect(flat).toContain("LongMemEval ran on 0.8.3, stale facts on 0.12.0 and LoCoMo on a 0.13.0 development build");
+    expect(flat).toContain("LoCoMo's four settings after `--expand` are off by default. Only `contentWords` is a recall option in the library");
+    const options = read("src/hybrid-retriever.ts");
+    expect(options).toContain("options.contentWords ? keywordsOf(query) || query : query");
+    expect(options).not.toMatch(/neighbours|supportCheck|stripSpeakers/);
   });
 
   /**

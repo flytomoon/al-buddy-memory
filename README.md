@@ -415,6 +415,10 @@ node bench/locomo/run.mjs --expand --strip-speakers --content-words --neighbours
 node bench/stale-facts/run.mjs --embedder local
 ```
 
+The scores were not re-run for each release: LongMemEval ran on 0.8.3, stale facts on 0.12.0 and
+LoCoMo on a 0.13.0 development build. LoCoMo's four settings after `--expand` are off by default. Only
+`contentWords` is a recall option in the library; the other three are code in the benchmark.
+
 Other systems publish their own numbers with other readers and judges, so a gap of a point or two
 between projects is not a measured difference; the LoCoMo judge here is Claude, not the gpt-4o-mini
 most published LoCoMo numbers use. The stale-facts score assumes the caller supplies the

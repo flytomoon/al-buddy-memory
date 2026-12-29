@@ -17,7 +17,6 @@ import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
 import { PROGRESS_DIR, RESULTS_DIR, REPO_ROOT, isoDate, resultPath, runInfo, writeJson } from "../lib/run-info.mjs";
-import { a5ClaudeOptions } from "../lib/a5-subscription.mjs";
 import { LIMIT_EXIT_CODE, UsageLimitError, answererFromSpec, runProcess, subscriptionEnv } from "./answerers.mjs";
 import { loadInstances, selectInstances } from "./dataset.mjs";
 import { DATA_DIR, readManifest, sha256File } from "./download.mjs";
@@ -147,7 +146,7 @@ const rerankDepth = args["rerank-depth"] !== undefined ? int("rerank-depth", 1) 
 if (rerankDepth !== null && !reranker) fail("--rerank-depth needs --rerank.");
 const fastPath = fastPathOptions({ contentWords: args["content-words"] });
 const claudeCommand = [args["claude-bin"]];
-const claudeOptions = await a5ClaudeOptions(args).catch((e) => fail(e.message));
+const claudeOptions = args.a5 ? await import("../lib/a5-subscription.mjs").then((m) => m.a5ClaudeOptions(args)).catch((e) => fail(e.message)) : undefined; // maintainers' runs only, not in the npm package
 const answerer = answererFromSpec(args.answerer, { model: args["answer-model"], claudeCommand, claudeOptions });
 const judge = answerer ? answererFromSpec(args.judge, { model: args["judge-model"], claudeCommand, claudeOptions }) : null;
 for (const flag of ["events-cache", "events-model"]) if (args[flag] !== undefined && !args["extract-events"]) fail(`--${flag} requires --extract-events`);

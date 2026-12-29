@@ -20,7 +20,6 @@ import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
 import { PROGRESS_DIR, RESULTS_DIR, REPO_ROOT, isoDate, resultPath, runInfo, writeJson } from "../lib/run-info.mjs";
-import { a5ClaudeOptions } from "../lib/a5-subscription.mjs";
 import { DEFAULT_SYSTEM_PROMPT, UsageLimitError, answererFromSpec, runProcess, subscriptionEnv } from "../longmemeval/answerers.mjs";
 import { sha256File } from "../longmemeval/download.mjs";
 import { SCORING_SOURCE as LONGMEMEVAL_JUDGE_SOURCE } from "../longmemeval/prompts.mjs";
@@ -186,7 +185,7 @@ let answerer;
 let judge;
 let abstentionJudge;
 try {
-  const claudeOptions = await a5ClaudeOptions(args);
+  const claudeOptions = args.a5 ? await (await import("../lib/a5-subscription.mjs")).a5ClaudeOptions(args) : undefined; // maintainers' runs only, not in the npm package
   answerer = answererFromSpec(args.answerer, { model: args["answer-model"], claudeCommand, claudeOptions });
   judge = answerer ? answererFromSpec(args.judge, { model: args["judge-model"], system: JUDGE_SYSTEM, claudeCommand, claudeOptions }) : null;
   abstentionJudge = answerer && !args.a5 ? answererFromSpec(args.judge, { model: args["judge-model"], claudeCommand }) : null;

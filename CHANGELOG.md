@@ -9,118 +9,64 @@ Every version from 0.3.0 on is on npm unless it is marked "never published":
 those were staged and superseded before anyone could install them. 0.2.0 and
 earlier were GitHub releases only.
 
-## Unreleased
+## 0.13.0 — 2026-12-29
+
+One-command setup, facts withdrawn by origin, search keys that lead back to the raw words, and current state in the right order.
+
+In plain words: `init` sets up local memory for Claude Code, Codex and Cursor in one step.
+`quarantineOrigin` withdraws everything one source wrote, and what was concluded from it.
+`recordState` gets the order right when a change is learned late. An older backup now restores
+over a store that has moved on. Recall still writes nothing unless a host asks it to
+(`recordAccess`).
+
+**About the benchmark scores.** None was measured on this release's own commit; each result file
+names the commit it ran. LongMemEval is still the 2026-09-30 run on 0.8.3 (92.8%, official
+judge). LoCoMo is new: 87.1% on the audit-corrected key (85.7% on the published one), run on a
+0.13.0 development build on 2026-11-18, against 80.6% (79.1%) the day before. That gain comes from
+four settings that are **off by default**, so upgrading alone does not bring it: `contentWords`,
+which is a recall option in this library, and three that live only in the benchmark's own code
+(`bench/locomo/README.md`).
 
 ### Added
 
-- `quarantineOrigin` withdraws facts from a recorded origin and the conclusions
-  built on them. It returns the affected ids and recorded reasons for review.
-
-- `HybridRetriever` supports an opt-in FlyHash candidate index
-  (`vectorSearch: "flyhash"`) for faster warm vector recall with exact cosine
-  reranking. Exact vector search is the default.
-
-- **Benchmarks: Claude readers and judges always run at high effort** (`bench/longmemeval`,
-  `bench/locomo`). The CLI's `sonnet` is now Sonnet 5.6, whose default effort is medium where
-  Sonnet 5.5's was high, so `--effort high` is passed explicitly and recorded in the result file.
-  A partial run started before this change cannot be resumed. The AI SDK and Mastra examples name
-  Sonnet 5.6. Measurement and docs only: nothing in the library changes.
-- **Benchmark: the event study waits out a usage limit** (`bench/longmemeval/event-study.mjs
-  --wait-on-limit N`). An arm stopped by a subscription usage limit is resumed after N minutes, at
-  most 24 times; any other failure still stops the study. `run.mjs` now exits 3 when a usage limit
-  stopped it (2 for any other stop). Measurement only: nothing in the library changes.
-- **Benchmark: OmniMemEval backend** (`bench/omnimemeval/`). An `al_buddy` client for MemTensor's
-  OmniMemEval harness (pinned to `ff13e4a`), a local sidecar holding one SQLite store per
-  benchmark conversation, and a runner that puts LoCoMo, LongMemEval-S, BEAM 100K, HaluMem and
-  PersonaMem v2 through OmniMemEval's own pipeline, reader (gpt-4.1-mini) and judge (gpt-4o-mini).
-  Every reader and judge call passes a local meter with a hard spend cap (at most $20) and a cost
-  line per board; `--dry-run` swaps in a stub reader and judge and calls no API. Measurement only:
-  no score yet, and nothing in the library changes.
-- **Benchmark: LoCoMo** (`bench/locomo/`). The ten conversations of `snap-research/locomo` and the
-  independent audit's corrections, each pinned by commit and SHA-256; one memory per turn, every
-  question of a conversation recalled against the same store. All 1,540 scored questions are judged
-  against the published key and, for the 99 the audit corrects, against the corrected key too; the
-  446 adversarial questions are reported beside them, never in them. Reader and judge prompts are
-  the pinned evaluation pipeline's, verbatim; reader and judge run on the Claude subscription, as in
-  `bench/longmemeval`. Measurement only: no answer score yet (the full run is about 4,070 calls),
-  and nothing in the library changes.
-- **Benchmark: LoCoMo multi-hop and adversarial options** (`bench/locomo/`, all off by default).
-  `--strip-speakers` asks recall the question without the two speakers' names (every stored turn
-  begins with one, so a name matched half the conversation); `--neighbours N` fills the 40 shown
-  turns with the turns beside the first N hits; `--support-check` ends the reader's context with a
-  note when the shown turns say the thing asked only of the other speaker (no model call); and
-  `--baseline` prints a run beside an earlier one, category by category. Retrieval only, no model:
-  every evidence turn shown for category 1 goes from 24.8% to 39.7% of 282, and category 5's from
-  81.2% to 95.3%, at the same recall time. No answer score yet, and nothing in the library changes.
-- **Benchmark: the reader's and the reranker's ceilings** (`bench/longmemeval/ceilings.mjs`). The
-  oracle run on multi-session and temporal reasoning, every evidence session in front of the reader,
-  split against the published run's losses to recall and to the reader; and one recall sweep with
-  the larger on-device cross-encoder over twice the candidate pool, held to a bar by the sweep's new
-  `--gain-bar`. Measurement only: nothing in the library changes, and no number is in yet.
-
-- **Benchmark: abstention as its own row** (`bench/longmemeval`). LongMemEval's 30 unanswerable
-  questions, still counted inside their types as the official script counts them, are now also a
-  row of their own: `summarizeQa` gives their count right and their types beside the accuracy,
-  `run.mjs` prints the row, and the official re-grade (`regrade-openai.mjs`) writes it into its
-  summary. The README's LongMemEval table gains the column: 27 of 30 under the official judge in
-  the published run, 25 to 26 of 30 in the others. LoCoMo's 446 adversarial questions were already
-  reported this way; its run now prints their counts beside the rates.
-- **Benchmark: as-of questions through the state ranking** (`bench/stale-facts`). Every question,
-  not only those about now, recalls with `stateIntent: true`, at its own instant: an as-of
-  question's state list holds the states valid at the instant it names. Measured while building it
-  (local hybrid recall, not yet a committed result): the value true then comes first for 9 of 11
-  as-of questions, against 8 of 11 before; now-questions unchanged at 23 of 24, and nothing that
-  was first before stopped being first. The two still missed share no word with their aspect
-  ("live" and "home city", "working for" and "employer"). The library is unchanged:
-  `RecallOptions.stateIntent` already ranked the states valid at `validAt`, and its documentation
-  now says so.
-- **Benchmark: a default bar for recall options** (`recall-sweep.mjs --default-bar`). With two
-  arms, the second must show every evidence turn in at least 2 more questions than the first, net,
-  and lose no more than 1 in any question type. It is the bar `contentWords` has to clear over all
-  500 questions before it is switched on by default; that run has not been made yet, and the
-  option stays off.
-
-### Changed
-
-- **Benchmark results: headline runs only.** `bench/results/` keeps one result file per number in
-  the README's Benchmarks table, which is now one row per benchmark with the command that
-  reproduces it. The runners write to `$BENCH_RESULTS_DIR` when it is set, else to a private
-  results history beside the checkout when there is one, else to `bench/results/` as before
-  (`bench/README.md`, "Where results go"). A run in flight still keeps its progress in
-  `bench/results/.progress/`.
-
-### Fixed
-
-- **`WorkerEmbedder.close()` settles in a process with nothing else open.** When an embed the
-  caller had given up on answered while `close()` was stopping the worker, the worker was
-  unref'd again, so a script ending in `await embedder.close()` could exit before the worker
-  did ("Detected unsettled top-level await", exit code 13). The worker now stays ref'd until it
-  exits, and a second `close()` waits on the same exit.
-
-## 0.13.0 — 2026-11-17
-
-A one-command install, current state that follows valid time, and two extension points; recall is still a read, and no benchmark score changes.
-
-In plain words: a new
-`init` command sets up local memory for Claude Code, Codex and Cursor in one step. `recordState`
-now gets the order right when a change is learned late. Keyword search is faster with the same
-results. Recall still writes nothing unless a host asks it to (`recordAccess`). The published
-LongMemEval score is still the 2026-09-30 run (92.8% under the official judge); nothing in this
-release was measured to change it, and none of the new benchmark flags is evidence of a gain yet.
-
-### Added
-
+- **One-command local MCP setup.** `npx -y al-buddy-memory init` creates the local SQLite
+  memory and configures Claude Code and Codex when their CLIs are installed, plus Cursor's
+  user MCP file. It keeps existing entries and starts with keyword recall, so no model
+  download is needed. The README now opens with this quick start and a fact-change demo;
+  executable TypeScript examples run in CI, and a clean Linux job installs the packed
+  tarball and exercises the MCP server.
+- **`quarantineOrigin(store, origin, { reason })`** withdraws every live fact written by one agent
+  id, or matching all the origin fields given, and the live conclusions built on them. Nothing is
+  deleted: each fact is closed with a recorded reason, and the call returns the affected ids and
+  reasons for review. It is not one transaction; if a write is refused the call rejects, and
+  running it again finishes the rest.
+- **Derived search keys** (`recordDerivedKey`, `isDerivedKey`, `DERIVED_KEY`, `DerivedKeyInput`;
+  `docs/SPEC.md` §8b.1). A host can file other words a memory should be found by, each backed by an
+  exact quote from the raw memory. Recall searches the keys and returns the raw memory, never the
+  key. A key is withdrawn or erased with its source. The library calls no model to write one.
+- **`eraseWhere(selector, { alsoContaining })`** also erases visible facts whose text contains the
+  given value, so a copy nobody labelled does not survive the erasure. Matching ignores case and
+  spacing, and takes every fact that contains the value, so choose a distinctive one. The receipt
+  says a text match was used (`textMatch: true`) and leaves the value out. In the synthetic probe
+  (`node bench/erasure-rederivation.mjs`), 5 of 6 scenarios still leaked without it, none with it.
+- **`vectorSearch: "flyhash"`** on `HybridRetriever`: an opt-in approximate index for large stores,
+  with the candidates it finds put in exact cosine order. It applies from 2,048 vectors of at least
+  16 dimensions; below that, and by default, the search is exact. It can miss neighbours the exact
+  search finds, and the first recall is slower while the index is built (`bench/bench-vectors.mjs`
+  measures both).
+- **`AL_ONNX_THREADS`** caps the threads the on-device embedder and reranker use. Unset, nothing
+  changes.
 - **Recall can record what it returned, when a host asks** (`recordAccess`, off by default).
   `HybridRetrieverOptions.recordAccess`, `ProjectMemoryOptions.recordAccess` and the MCP server's
-  `recordAccess` make recall append a `recalled` anchor to each fact it returns, as one write per
-  recall: the optional `MemoryStore.recordRecalls(ids)` (SQLite, Postgres, in-memory and governed
-  stores; `exportView` refuses it), or one `updateNode(…, "recalled")` per hit on a store without
+  `recordAccess` make recall count each fact it returns, as one write per recall:
+  the optional `MemoryStore.recordRecalls(ids)` (SQLite, Postgres, in-memory and governed stores;
+  `exportView` refuses it), or one `updateNode(…, "recalled")` per hit on a store without
   it. Exported: `recordRecallHits`, `recallCount`, `RecallRecordingError`. A recall that cannot
   record throws `RecallRecordingError` (attempted and succeeded counts, with the cause) and returns
   nothing, so turn it on only where a failed write should fail the read. With it on, the MCP
   `recall` tool is announced with `readOnlyHint: false`. Off, recall writes nothing, as in 0.12.0.
-  Recording grows the store with every read (about 8 KB per recall measured on 2026-11-17) and makes
-  later recalls slower; the design for counting reads without that cost is still open.
+  The count is two fields on the fact, `recallCount` and `lastRecalledAt`, so its history does not
+  grow with reads.
 - **Transcript cross-check in `verifyDerived`**, off unless a host passes `crossCheck`. The host's
   callback reads a live conclusion beside at most 50 newer raw conversation turns and returns a
   contradiction or `null`; the library makes no model call. A contradiction must quote a newer
@@ -136,8 +82,74 @@ release was measured to change it, and none of the new benchmark flags is eviden
 - **`RecallOptions.stateIntent`**: when the caller knows a question asks what is true now, recall
   adds a list of current states whose declared subject or aspect shares words with the question.
   Off by default. On the stale-facts benchmark with local hybrid recall it puts the current value
-  first on 95.8% of now-questions (`bench/results/2026-11-12-stale-facts.json`; 33.3% in the earlier
-  keyword-only run).
+  first on 95.8% of now-questions (`bench/results/2026-11-12-stale-facts.json`). With `validAt` set
+  to a past instant it ranks the states true then.
+- **`RecallOptions.contentWords`**, off by default, so recall without it is unchanged
+  (`src/recall-fast-path.test.ts`): the query's own keyword search reads its content words
+  (`keywordsOf`), not "how", "did" and "I", or the query as written when nothing is left. It stays
+  off until a run over all 500 LongMemEval questions clears the bar set for it. The benchmarks take
+  it as `--content-words`; `recall-sweep.mjs` as the arm part `content-words`.
+- **`MemoryStore.getNodes(ids)`**, optional: several nodes in one read, each as `getNode` returns
+  it. `SqliteMemoryStore` and `InMemoryStore` have it; recall looks its vector candidates up with
+  it (one statement per batch, not one per candidate) and falls back to `getNode` on a store
+  without it, with the same results (`src/recall-fast-path.test.ts`). A governed store does not
+  offer it, so recall through one still reads each candidate through its policy.
+- **Two extension points** (`docs/EXTENSION-POINTS.md`). `GovernOptions.operations` adds a
+  package's own methods to a `govern()` handle, run through that handle's queue, policies and audit
+  under purposes the package declares (`GovernedOperations`, `GovernedKit`, `CORE_PURPOSES`,
+  `CorePurpose`); `govern` refuses a core purpose, a purpose claimed twice and a method the handle
+  already has, and an `exportView` never carries them. `GovernanceDeps.registerTools` adds a
+  host's own MCP tools after the core's, on stdio and HTTP alike; a core tool's name is refused.
+  Without them a handle and a server are exactly as before.
+- **Benchmark: LoCoMo** (`bench/locomo/`). The ten conversations of `snap-research/locomo` and the
+  independent audit's corrections, each pinned by commit and SHA-256; one memory per turn, every
+  question of a conversation recalled against the same store. All 1,540 scored questions are judged
+  against the published key and, for the 99 the audit corrects, against the corrected key too; the
+  446 adversarial questions are reported beside them, never in them. Reader and judge prompts are
+  the pinned evaluation pipeline's, verbatim; reader and judge run on the Claude subscription, as in
+  `bench/longmemeval`. A category-5 scorer that calls no model, a full-context arm and a
+  no-memory arm sit beside it, and `rescore.mjs` re-scores a written result. Measurement only.
+- **Benchmark: LoCoMo multi-hop and adversarial options** (`bench/locomo/`, all off by default).
+  `--strip-speakers` asks recall the question without the two speakers' names (every stored turn
+  begins with one, so a name matched half the conversation); `--neighbours N` fills the 40 shown
+  turns with the turns beside the first N hits; `--support-check` ends the reader's context with a
+  note when the shown turns say the thing asked only of the other speaker (no model call); and
+  `--baseline` prints a run beside an earlier one, category by category. With
+  `--content-words`, these gave the 87.1% above (`bench/results/2026-11-18-locomo.summary.json` and `2026-11-18-locomo-2.summary.json`,
+  which also hold the per-category scores of the run before). Category 1 went from 58.2% to 72.7%
+  on the corrected key, and abstention on category 5 from 30.9% to 43.7%. Nothing in the library
+  changes.
+- **Benchmark: OmniMemEval backend** (`bench/omnimemeval/`). An `al_buddy` client for MemTensor's
+  OmniMemEval harness (pinned to `ff13e4a`), a local sidecar holding one SQLite store per
+  benchmark conversation, and a runner that puts LoCoMo, LongMemEval-S, BEAM 100K, HaluMem and
+  PersonaMem v2 through OmniMemEval's own pipeline, reader (gpt-4.1-mini) and judge (gpt-4o-mini).
+  Every reader and judge call passes a local meter with a hard spend cap (at most $20) and a cost
+  line per board; `--dry-run` swaps in a stub reader and judge and calls no API. Measurement only:
+  no score yet, and nothing in the library changes.
+- **Benchmarks: Claude readers and judges always run at high effort** (`bench/longmemeval`,
+  `bench/locomo`). The CLI's `sonnet` is now Sonnet 5.6, whose default effort is medium where
+  Sonnet 5.5's was high, so `--effort high` is passed explicitly and recorded in the result file.
+  A partial run started before this change cannot be resumed. The AI SDK and Mastra examples name
+  Sonnet 5.6. Measurement and docs only: nothing in the library changes.
+- **Benchmark: abstention as its own row** (`bench/longmemeval`). LongMemEval's 30 unanswerable
+  questions, still counted inside their types as the official script counts them, are now also a
+  row of their own: `summarizeQa` gives their count right and their types beside the accuracy,
+  `run.mjs` prints the row, and the official re-grade (`regrade-openai.mjs`) writes it into its
+  summary.
+- **Benchmark: as-of questions through the state ranking** (`bench/stale-facts`). Every question,
+  not only those about now, recalls with `stateIntent: true`, at its own instant: an as-of
+  question's state list holds the states valid at the instant it names.
+  No result of it is committed yet.
+- **Benchmark: a default bar for recall options** (`recall-sweep.mjs --default-bar`). With two
+  arms, the second must show every evidence turn in at least 2 more questions than the first, net,
+  and lose no more than 1 in any question type. It is the bar `contentWords` has to clear over all
+  500 questions before it is switched on by default; that run has not been made yet, and the
+  option stays off.
+- **Benchmark: the reader's and the reranker's ceilings** (`bench/longmemeval/ceilings.mjs`). The
+  oracle run on multi-session and temporal reasoning, every evidence session in front of the reader,
+  split against the published run's losses to recall and to the reader; and one recall sweep with
+  the larger on-device cross-encoder over twice the candidate pool, held to a bar by the sweep's new
+  `--gain-bar`. Measurement only: nothing in the library changes, and no number is in yet.
 - **Benchmark, prototype: write-time events** (`run.mjs --extract-events`,
   `bench/longmemeval/event-study.mjs`). A model extracts quoted event records per session; raw
   turns are never rewritten. Behind its flag; with it off nothing changes. The study runs paired
@@ -146,16 +158,10 @@ release was measured to change it, and none of the new benchmark flags is eviden
   whose quote is not verbatim is dropped and counted rather than failing its question, and the
   events are fused into recall's ranking by reciprocal rank instead of going ahead of it. No result
   of it is committed yet, so it says nothing yet about recall.
-- **Maintainers: `npm run release:pin` refreshes the remote connector.** If this Mac serves the
-  connector under launchd, the pin then rebuilds, restarts it and checks `/health` locally and on
-  its public URL (CONTRIBUTING.md "Releasing"). With no such job it does nothing more.
-- **One-command local MCP setup.** `npx -y al-buddy-memory init` creates the local SQLite
-  memory and configures Claude Code and Codex when their CLIs are installed, plus Cursor's
-  user MCP file. It keeps existing entries and starts with keyword recall, so no model
-  download is needed. The README now opens with this quick start and a fact-change demo;
-  executable TypeScript examples run in CI, and a clean Linux job installs the packed
-  tarball and exercises the MCP server.
-
+- **Benchmark: the event study waits out a usage limit** (`bench/longmemeval/event-study.mjs
+  --wait-on-limit N`). An arm stopped by a subscription usage limit is resumed after N minutes, at
+  most 24 times; any other failure still stops the study. `run.mjs` now exits 3 when a usage limit
+  stopped it (2 for any other stop). Measurement only: nothing in the library changes.
 - **A raw-retrieval baseline beside the shipped default, in the LongMemEval benchmark**
   (`bench/longmemeval/README.md#the-raw-retrieval-baseline-what-each-feature-has-to-beat`).
   `recall-sweep.mjs` takes an `expand` arm, so `--arm none --arm expand` sweeps plain recall over
@@ -163,32 +169,10 @@ release was measured to change it, and none of the new benchmark flags is eviden
   each arm also reports how many tokens of history the reader would be handed. `compare.mjs`
   prints what a question cost beside its accuracy: answer and judge tokens, and notional dollars,
   per question. Measurement only: recall is unchanged.
-
-- **Two extension points** (`docs/EXTENSION-POINTS.md`). `GovernOptions.operations` adds a
-  package's own methods to a `govern()` handle, run through that handle's queue, policies and audit
-  under purposes the package declares (`GovernedOperations`, `GovernedKit`, `CORE_PURPOSES`,
-  `CorePurpose`); `govern` refuses a core purpose, a purpose claimed twice and a method the handle
-  already has, and an `exportView` never carries them. `GovernanceDeps.registerTools` adds a
-  host's own MCP tools after the core's, on stdio and HTTP alike; a core tool's name is refused.
-  Without them a handle and a server are exactly as before.
-- **`MemoryStore.getNodes(ids)`**, optional: several nodes in one read, each as `getNode` returns
-  it. `SqliteMemoryStore` and `InMemoryStore` have it; recall looks its vector candidates up with
-  it (one statement per batch, not one per candidate) and falls back to `getNode` on a store
-  without it, with the same results (`src/recall-fast-path.test.ts`). A governed store does not
-  offer it, so recall through one still reads each candidate through its policy.
 - **`recall-sweep.mjs` compares builds**: an arm `build:<dir>` recalls with another build of the
   library over an exact copy of the memory, `--repeat N` times each arm as the median of N
   recalls, each arm lists the questions it newly shows (or no longer shows) every evidence turn
   for against the first arm, and the last line is `RESULT: …`.
-- **`RecallOptions.contentWords`**, off by default, so recall without it is unchanged
-  (`src/recall-fast-path.test.ts`): the query's own keyword search reads its content words
-  (`keywordsOf`), not "how", "did" and "I", or the query as written when nothing is left. On
-  LongMemEval, retrieval only, against 0.12.0 (`bench/results/2026-10-18-lme50-{gain,break}-sweep.json`):
-  every evidence turn shown in 44 of 50 questions on the multi-session and temporal set against
-  42 (3 gained, 1 lost: `gpt4_7abb270c` sees 4 of its 6 evidence turns), none gained or lost on
-  the plain 50, and a median 10–14 ms less wall-clock and 29–31 ms less CPU per recall. It stays
-  off until the full 500 and an answered run agree. The benchmark takes it as `--content-words`;
-  `recall-sweep.mjs` as the arm part `content-words`.
 - **Benchmark: the reranker behind the time-window gate.** `run.mjs
   --rerank-when window` lets the cross-encoder read only questions that name a period ("last
   Saturday", "in April"); every other question recalls with `rerank: false`, exactly as with no
@@ -196,6 +180,9 @@ release was measured to change it, and none of the new benchmark flags is eviden
   (`minilm:q8:30:window`) and holds such an arm to its bar against the same arm without the
   cross-encoder (window recalls p95 within `--budget-ms`, evidence gained on them, the other
   questions' rounds and time unchanged), as its `RESULT:` line. The option is benchmark-only.
+- **Maintainers: `npm run release:pin` refreshes the remote connector.** If this Mac serves the
+  connector under launchd, the pin then rebuilds, restarts it and checks `/health` locally and on
+  its public URL (CONTRIBUTING.md "Releasing"). With no such job it does nothing more.
 
 ### Changed
 
@@ -203,15 +190,28 @@ release was measured to change it, and none of the new benchmark flags is eviden
   candidate pool (ten times the page, at least 200 rows) on the columns the order reads and then
   reads the page's rows whole, inside one read transaction; it used to turn every pooled row into
   a node first. The same page, by the same comparators: the conformance suite holds every limited
-  and paged read to the unlimited one, with decay on and off. On LongMemEval (the same two sweeps
-  as `contentWords` above, the batched candidate lookups included), recall shows the same rounds
-  as 0.12.0 in 50 of 50 questions on both sets, at a median 5–8 ms less wall-clock and 18 ms less
-  CPU per recall.
+  and paged read to the unlimited one, with decay on and off.
 - **`recordState` closes states in valid-time order.** A state learned late (its `at` before a
   state already recorded) now ends at the next state in valid time, even when that next state was
   itself superseded before this one arrived; it used to look only at states still open. Only the
   state that held at `at` (and any the call `replaces`) is closed by the new one; "unchanged" now means the same text as the
   state that held at `at`, not the newest one.
+- **Recalls that arrive together read the stored vectors once.** They share one load instead of each
+  starting their own, and a new embedding is seen by the next recall even if one was in flight.
+- **Benchmark results: headline runs only.** `bench/results/` keeps one result file per number in
+  the README's Benchmarks table, which is now one row per benchmark with the command that
+  reproduces it. The runners write to `$BENCH_RESULTS_DIR` when it is set, else to a private
+  results history beside the checkout when there is one, else to `bench/results/` as before
+  (`bench/README.md`, "Where results go"). A run in flight still keeps its progress in
+  `bench/results/.progress/`.
+
+### Fixed
+
+- **`WorkerEmbedder.close()` settles in a process with nothing else open.** When an embed the
+  caller had given up on answered while `close()` was stopping the worker, the worker was
+  unref'd again, so a script ending in `await embedder.close()` could exit before the worker
+  did ("Detected unsettled top-level await", exit code 13). The worker now stays ref'd until it
+  exits, and a second `close()` waits on the same exit.
 
 ### Behaviour change
 
@@ -222,21 +222,31 @@ release was measured to change it, and none of the new benchmark flags is eviden
   before (above), so a past-instant read can return a different state than 0.12.0 did for the
   same history.
 - **Decay reads the recall count.** A fact's decay is now `rate / (1 + log2(1 + recalls))`, still
-  floored at half its confidence, so a fact carrying `recalled` anchors slides more slowly than in
-  0.12.0. With `recordAccess` off (the default) recall adds none; anchors already stored, or
-  written by a host that turns it on, count.
+  floored at half its confidence, so a fact with recalls slides more slowly than in
+  0.12.0. With `recordAccess` off (the default) recall adds none, and ranking is unchanged. A store
+  whose host already wrote `recalled` anchors itself (`updateNode(id, {}, "recalled")`) can see
+  near-ties come back in a different order after the upgrade.
+- **`recalled` anchors read back as a count.** Any a store already holds are folded into
+  `recallCount` and `lastRecalledAt` when a fact is read or exported, so they no longer appear in
+  its `temporalAnchors`; recorded versions keep theirs. A read at a past instant shows the current
+  count. The two fields are the store's own: `updateNode` refuses a patch to them.
+- **Opening a SQLite store upgrades it to schema version 11** (two added columns; no memory is
+  rewritten). In our check 0.12.0 could still open the upgraded file and read every fact, without
+  the new counts.
+- **0.12.x may refuse a 0.13.0 export.** The portable format version stays 1.1.0, but two cases do
+  not load in 0.12.x: a fact whose old `recalled` anchors were folded as above, and a `verified`
+  anchor, written only when a host runs `verifyDerived` with `crossCheck`. Load such an export with
+  0.13.0 or later. An export with only the new counters loads in 0.12.x, which drops them. A
+  validator should use this release's `docs/portable-format.schema.json`.
+- **`consolidate` skips facts withdrawn by `quarantineOrigin`**, so a withdrawn source cannot feed
+  a new conclusion.
 - **`VerifyReport` gains a required `crossChecked` count.** A caller that builds or compares whole
   reports sees the new field; it is 0 unless `crossCheck` is passed.
 - **The MCP server lists a new tool, `confirm_retraction`**, on stdio and HTTP alike.
-- **Portable exports may hold a `verified` anchor, and the format version stays 1.1.0.** The
-  anchor is written only when a host runs `verifyDerived` with `crossCheck`, and the schema in
-  `docs/portable-format.schema.json` lists it. 0.12.x's import, and a validator using the schema
-  shipped with 0.12.x, refuse an export holding one: load such an export with 0.13.0 or later.
 - **A governed `recordRecalls` checks every id before it writes**, and throws the first failure
   as it came: "Memory node not found" for a fact the reader cannot see, or whatever a policy threw.
   It used to record the ids before that one, return them, and let the failure be reported as a
   missing fact whatever its cause. Only hosts that turned `recordAccess` on reach it.
-
 - **`Purpose` admits a governed operation's own purposes.** It is the core's six
   (`CorePurpose`) or a purpose a set of `GovernOptions.operations` declares, so a policy or a
   trail reader that switches on it exhaustively no longer compiles as exhaustive, and sees those
@@ -254,10 +264,9 @@ release was measured to change it, and none of the new benchmark flags is eviden
 
 ### Security
 
-- **Dependency advisories cleared.** The optional `express` is now `^5.3.0` and `zod` `^4.6.6`;
-  the lockfile resolves `body-parser` 2.4.0 and `undici` 7.30.1, clearing three high advisories
-  `npm audit` reported against 0.12.0's tree. A development-only override holds `vite` at
-  `^8.3.5`, so a regenerated lockfile cannot fall back to the vulnerable 8.3.0.
+- **Dependency advisories cleared.** The optional `express` is now `^5.3.0` and `zod` `^4.6.6`. The
+  lockfile resolves `body-parser` 2.4.0, `undici` 7.30.1, `cross-spawn` 7.1.2 and `ws` 8.23.1. For
+  development only, `vitest` is `^4.1.12` and `vite` is pinned to 8.3.7 (GHSA-p4f5-76q4-ffq7).
 
 ## 0.12.0 — 2026-10-16
 

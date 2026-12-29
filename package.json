@@ -46,6 +46,8 @@
     "!bench/omnimemeval/.harness",
     "!bench/results/.progress",
     "!bench/results/a5",
+    "!bench/a5-*",
+    "!bench/lib/a5-*",
     "!bench/**/*.test.ts",
     "!bench/**/fixture*",
     "!bench/**/*.py",
