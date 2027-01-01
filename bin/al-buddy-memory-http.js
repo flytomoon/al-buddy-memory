@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// The governance MCP server over HTTPS, as a remote connector for Claude and
-// ChatGPT (Streamable HTTP + OAuth 2.1). One owner, one governed store; put a
+// The governance MCP server over HTTPS for remote connectors
+// (Streamable HTTP + OAuth 2.1). One owner, one governed store; put a
 // tunnel (e.g. Tailscale Funnel) in front of it — it listens on 127.0.0.1 only.
 //
 //   al-buddy-memory-http --set-passphrase     read a passphrase on stdin, store its scrypt hash

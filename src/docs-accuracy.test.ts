@@ -41,16 +41,40 @@ describe("docs — the claims a reader will check", () => {
     const readme = read("README.md");
     const quick = readme.match(/## Quick start — local MCP memory\n([\s\S]*?)\n---/)?.[1] ?? "";
     expect(quick).toMatch(/npx -y al-buddy-memory init/);
-    for (const client of ["Claude Code", "Cursor", "Codex"]) expect(quick).toContain(client);
+    for (const client of ["Claude Code", "Cursor", "Codex", "VS Code", "Grok CLI"]) expect(quick).toContain(client);
     expect(quick).toMatch(/brain\.db/);
     expect(quick).toMatch(/keyword recall/);
     const init = read("bin/init.js");
     expect(init).toMatch(/\.cursor", "mcp\.json"/);
     expect(init).toMatch(/configureCli\("claude"/);
     expect(init).toMatch(/configureCli\("codex"/);
+    expect(quick).toContain("default VS Code profile's `User/mcp.json`");
+    expect(init).toContain('join(root, "Code", "User", "mcp.json")');
+    expect(init).toContain('configureJson("VS Code", vscodeProfile(home), "servers", { type: "stdio", ...server() })');
+    expect(quick).toContain("when their commands are installed");
+    expect(init).toContain('command("grok", ["mcp", "list", "--json"])');
+    expect(init).toContain('command("grok", ["mcp", "add", name, "--"');
+    expect(init).toContain('if (Object.hasOwn(entries, name))');
+    expect(init).toContain('"--keyword-only"');
+    expect(read("bin/al-buddy-memory.js")).toContain('if (has("--keyword-only")) process.env.AL_BUDDY_MEMORY_SEMANTIC = "off"');
     expect(init).toMatch(/AL_BUDDY_MEMORY_SEMANTIC: "off"/);
     expect(read("bin/al-buddy-memory.js")).toMatch(/if \(cmd === "init"\)/);
     expect(JSON.parse(read("package.json")).scripts.check).toMatch(/build && npm test$/);
+  });
+
+  it("the README lists exactly the default Gemini origins and explains the Grok override", async () => {
+    const { DEFAULT_REDIRECT_ORIGINS, redirectAllowed } = await import("./mcp/owner-oauth.js");
+    const section = read("README.md").split("### As a remote connector in Grok and Gemini")[1]!.split("## Use it as a Claude Code plugin")[0]!;
+    const origins = [...section.matchAll(/^  - `(https:\/\/[^\s`]+)`$/gm)].map(match => match[1]);
+    expect(origins).toHaveLength(3);
+    expect(origins).toEqual(DEFAULT_REDIRECT_ORIGINS.filter(origin => origin.endsWith(".googleusercontent.com")));
+    expect(section).toContain("The override **replaces** the default list");
+    expect(section).toContain("`AL_BUDDY_MEMORY_REDIRECT_ORIGINS`");
+    expect(read("bin/al-buddy-memory-http.js")).toContain('allowedRedirectOrigins: process.env.AL_BUDDY_MEMORY_REDIRECT_ORIGINS.split(",")');
+    expect(read("src/mcp/owner-oauth.ts")).toContain("opts.allowedRedirectOrigins ?? DEFAULT_REDIRECT_ORIGINS");
+    expect(redirectAllowed("https://owner.example/callback")).toBe(false);
+    expect(redirectAllowed("https://owner.example/callback", ["https://owner.example"])).toBe(true);
+    expect(redirectAllowed("http://localhost:3333/callback", ["https://owner.example"])).toBe(true);
   });
   /**
    * STARTER.md built a governed handle in step 2 and then handed `consolidate`

@@ -53,6 +53,9 @@ The starter in [docs/STARTER.md](../STARTER.md) pins these as facts at the top o
 
 ## Still a person's decision (not enforced by this library)
 
+- Connector eligibility, account plans, country restrictions and client menus come from the
+  linked vendors. The library checks redirect origins and writes local configuration.
+  The apps decide which accounts may connect and how to load their settings.
 - Anything consequential an assistant might do with the memory: spending money, deleting an account, posting publicly, connecting a new service, handling credentials, signing anything. The library holds facts; the application must gate the actions.
 - Encryption at rest. `encryptionKeyRef` names the key you manage; the store does not encrypt the file. Put it on an encrypted volume.
 - Consent ledgers, deletion workflows for a whole account, multi-tenant isolation, guardian-to-user handoff at maturity: described in the policies, not shipped here.

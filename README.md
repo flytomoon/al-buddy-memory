@@ -19,7 +19,20 @@ With Node.js 22 or later, run this once:
 npx -y al-buddy-memory init
 ```
 
-`init` creates `~/.al-buddy-memory/brain.db`, adds the governed MCP server to Claude Code and Codex when their CLIs are installed, and writes `~/.cursor/mcp.json` for Cursor. Existing entries are kept. Restart the clients you use. The first install needs npm network access; after that, the memory is local. This quick start uses keyword recall, so it does not download the optional embedding model. The server and all three clients use the same database. No account, API key or metered service is needed.
+`init` creates `~/.al-buddy-memory/brain.db` and adds the governed MCP server to Claude Code,
+Codex and the Grok CLI when their commands are installed. It writes `~/.cursor/mcp.json` for
+Cursor and the default VS Code profile's `User/mcp.json`. Existing entries are kept. Restart
+the clients you use. The first install needs npm network access. After that, memory is local.
+This quick start uses keyword recall, so it does not download the optional embedding model.
+The memory server needs no account or API key. Each assistant has its own sign-in requirements.
+
+- **VS Code (untested in the app).** Open *MCP: List Servers* in the Command Palette and start
+  `al-buddy-memory`. Use a [VS Code agent with MCP enabled](https://code.visualstudio.com/docs/agent-customization/mcp-servers).
+  If the profile file contains comments or trailing commas, `init` reports the parse error
+  and leaves it alone. Add the server manually in that case.
+- **Grok CLI (untested in the app).** Sign in to [Grok Build](https://docs.grok.com/build/overview)
+  or use an xAI API key. Run `grok mcp list` to check the [user configuration](https://docs.grok.com/build/features/mcp-servers).
+  If you install `grok` later, rerun `init`.
 
 **30-second demo.** In a configured client, say “Remember that I live in Tokyo.” Then say “I moved to Berlin; the Tokyo fact is no longer true.” Ask “Where do I live now, and why?” The client should remember Berlin, invalidate the Tokyo fact, and answer with the current fact and its provenance. If it leaves both current, ask it to invalidate Tokyo using the id returned by `recall`; `remember` suggests possible conflicts but does not retire them automatically.
 
@@ -543,8 +556,8 @@ counts, the database path, the last write and whether semantic search is availab
 
 `al-buddy-memory-http` serves the same tools over Streamable HTTP for one owner, signed in
 with OAuth 2.1 (PKCE S256, dynamic client registration, rotating refresh tokens). Each tool
-declares `title`, `readOnlyHint`, `destructiveHint` and `openWorldHint`, the annotations both
-assistant directories ask for. It listens on 127.0.0.1; put a tunnel in front (e.g.
+declares `title`, `readOnlyHint`, `destructiveHint` and `openWorldHint`. It listens on 127.0.0.1.
+Put a tunnel in front (e.g.
 `tailscale funnel --bg --https=8443 http://127.0.0.1:8787`) and give the apps its URL:
 
 ```sh
@@ -552,9 +565,16 @@ echo 'a long passphrase' | al-buddy-memory-http --set-passphrase   # stores a sc
 AL_BUDDY_MEMORY_PUBLIC_URL=https://you.example.ts.net:8443 al-buddy-memory-http
 ```
 
-In Claude: *Customize → Connectors → Add custom connector*, URL `https://…:8443/mcp`. In
-ChatGPT: *Settings → Security and login → Developer mode*, then add the same URL. Each app
-opens a consent page once; the passphrase allows it. Only hashes of codes and tokens are
+Use the public URL with `/mcp` appended, for example `https://you.example.ts.net:8443/mcp`.
+
+- **Claude.** In [Customize → Connectors](https://support.claude.com/en/articles/11176164-use-connectors-to-extend-claude-s-capabilities),
+  choose *Add → Custom → Web*. Choose automatic registration for this server. The Free plan
+  allows one custom connector. Pro, Max, Ultra, Team and Enterprise also support custom connectors.
+- **ChatGPT.** On the web, choose [Plugins → + → Add custom MCP server](https://help.openai.com/en/articles/12584461-developer-mode-and-mcp-apps-in-chatgpt).
+  Business requires a workspace owner or admin. Enterprise and Edu admins can also grant
+  members permission to create connections.
+
+Each app opens a consent page once. Enter your passphrase to approve it. Only hashes of codes and tokens are
 kept on disk. Five wrong passphrases from one app lock that app out for 15 minutes, and twenty
 from all apps within 15 minutes lock every app out; each lock is logged. A fact an app writes
 records it as the fact's `origin`, by the name the app registered with and the consent page
@@ -564,6 +584,32 @@ assistant's prompt; pin from an assistant on the local server (`al-buddy-memory 
 remote apps get those rules with their first `recall` after signing in, and again with the next
 one after the rules change. For an organisation, the same server can be
 signed in by your own identity provider instead: [docs/SIGN-IN.md](docs/SIGN-IN.md).
+
+### As a remote connector in Grok and Gemini
+
+Use the same self-hosted server and public `/mcp` URL above. Both connections are **untested
+in the real apps**.
+
+- **Gemini.** [Google's custom apps guide](https://support.google.com/gemini/answer/17209137)
+  requires a personal Google account with History on, age 18 or older, US location and English.
+  Google lists no paid plan requirement. In Gemini on the web, open *Settings → Connected Apps
+  → Custom apps*, paste the URL and choose *Next*. After sign-in, use `@` to select the app.
+  The server accepts [Google's published Gemini callback origins](https://developers.google.com/connected-apps/mcp/oauth)
+  by default:
+  - `https://oauth-redirect.googleusercontent.com`
+  - `https://oauth-redirect-sandbox.googleusercontent.com`
+  - `https://oauth-redirect-test.googleusercontent.com`
+- **Grok.** [Grok's connector guide](https://docs.grok.com/grok/connectors) lists connectors
+  for all users. Business and Enterprise need a team admin to provision the connector first.
+  At [grok.com/connectors](https://grok.com/connectors), select *New Connector → Custom*
+  and enter the URL. The guide gives no OAuth return address for this web connector.
+  If registration reports `redirect not allowed`, verify the return address with xAI before
+  adding its exact HTTPS origin to the server's `AL_BUDDY_MEMORY_REDIRECT_ORIGINS`.
+
+The override **replaces** the default list. Copy the allowed origins from the registration
+error, add the verified origin (scheme, host and any non-default port) and set the variable
+to that comma-separated list. Restart `al-buddy-memory-http` and retry. Use origins only,
+without paths or wildcards. Local HTTP loopback callbacks remain available.
 
 ## Use it as a Claude Code plugin
 

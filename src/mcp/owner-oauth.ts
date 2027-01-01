@@ -1,6 +1,6 @@
 /**
  * OAuth for a memory served to ONE owner over the web — the sign-in a remote
- * MCP connector in Claude or ChatGPT walks through (OAuth 2.1, PKCE S256,
+ * MCP connector walks through (OAuth 2.1, PKCE S256,
  * dynamic client registration; the SDK's handlers do the protocol, this is the
  * provider behind them).
  *
@@ -107,8 +107,18 @@ export interface OwnerOAuthOptions {
   now?: () => number;
 }
 
-/** The assistants this connector is for: Claude (web and app) and ChatGPT. */
-export const DEFAULT_REDIRECT_ORIGINS: readonly string[] = ["https://claude.ai", "https://claude.com", "https://chatgpt.com", "https://chat.openai.com"];
+/** Google publishes the same three origins for Gemini's /r/ and /a/ callbacks.
+ * https://developers.google.com/connected-apps/mcp/oauth
+ */
+export const DEFAULT_REDIRECT_ORIGINS: readonly string[] = [
+  "https://claude.ai",
+  "https://claude.com",
+  "https://chatgpt.com",
+  "https://chat.openai.com",
+  "https://oauth-redirect.googleusercontent.com",
+  "https://oauth-redirect-sandbox.googleusercontent.com",
+  "https://oauth-redirect-test.googleusercontent.com",
+];
 
 /** Whether `uri` may receive a sign-in code: an allowed origin, or this machine. */
 export function redirectAllowed(uri: string, allowed: readonly string[] = DEFAULT_REDIRECT_ORIGINS): boolean {

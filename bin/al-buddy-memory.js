@@ -176,6 +176,16 @@ async function demoInput() {
 }
 
 if (cmd === "mcp") {
+  // A stdio client that takes a command but no environment options can pass these as arguments.
+  if (has("--keyword-only")) process.env.AL_BUDDY_MEMORY_SEMANTIC = "off";
+  if (has("--db")) {
+    const db = flag("--db");
+    if (!db || db.startsWith("--")) {
+      console.error("mcp: --db requires a path");
+      process.exit(1);
+    }
+    process.env.AL_BUDDY_MEMORY_DB = db;
+  }
   await import("./al-buddy-memory-mcp.js");
 } else {
   try {
