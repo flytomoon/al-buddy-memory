@@ -49,18 +49,18 @@ afterAll(async () => { await close(); });
 const form = (o: Record<string, string>) => new URLSearchParams(o).toString();
 const FORM = { "content-type": "application/x-www-form-urlencoded" };
 
-async function register(name = "claude-test"): Promise<string> {
+async function register(name = "claude-test", redirect = REDIRECT): Promise<string> {
   const r = await fetch(`${base}/register`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ client_name: name, redirect_uris: [REDIRECT], token_endpoint_auth_method: "none", grant_types: ["authorization_code", "refresh_token"], response_types: ["code"] }),
+    body: JSON.stringify({ client_name: name, redirect_uris: [redirect], token_endpoint_auth_method: "none", grant_types: ["authorization_code", "refresh_token"], response_types: ["code"] }),
   });
   expect(r.status).toBe(201);
   return ((await r.json()) as { client_id: string }).client_id;
 }
 
-async function startAuthorize(clientId: string, challenge: string, name = "claude-test"): Promise<string> {
-  const q = new URLSearchParams({ response_type: "code", client_id: clientId, redirect_uri: REDIRECT, code_challenge: challenge, code_challenge_method: "S256", state: "s1" });
+async function startAuthorize(clientId: string, challenge: string, name = "claude-test", redirect = REDIRECT): Promise<string> {
+  const q = new URLSearchParams({ response_type: "code", client_id: clientId, redirect_uri: redirect, code_challenge: challenge, code_challenge_method: "S256", state: "s1" });
   const r = await fetch(`${base}/authorize?${q}`, { redirect: "manual" });
   expect(r.status).toBe(200);
   const html = await r.text();
@@ -83,20 +83,20 @@ function clearLocks(): void {
 }
 
 /** A sign-in through the consent page: a new app, or `existing` signing in again. */
-async function signIn(existing?: string): Promise<{ access: string; refresh: string; clientId: string }> {
-  const clientId = existing ?? (await register());
+async function signIn(existing?: string, redirect = REDIRECT): Promise<{ access: string; refresh: string; clientId: string }> {
+  const clientId = existing ?? (await register("claude-test", redirect));
   const verifier = randomBytes(32).toString("base64url");
   const challenge = createHash("sha256").update(verifier).digest("base64url");
-  const pending = await startAuthorize(clientId, challenge);
+  const pending = await startAuthorize(clientId, challenge, "claude-test", redirect);
   const allow = await fetch(`${base}/consent`, { method: "POST", headers: FORM, body: form({ pending, passphrase: PASS }), redirect: "manual" });
   expect(allow.status).toBe(302);
   const to = new URL(allow.headers.get("location")!);
-  expect(to.origin + to.pathname).toBe(REDIRECT);
+  expect(to.origin + to.pathname).toBe(redirect);
   expect(to.searchParams.get("state")).toBe("s1");
   const tok = await fetch(`${base}/token`, {
     method: "POST",
     headers: FORM,
-    body: form({ grant_type: "authorization_code", code: to.searchParams.get("code")!, code_verifier: verifier, client_id: clientId, redirect_uri: REDIRECT }),
+    body: form({ grant_type: "authorization_code", code: to.searchParams.get("code")!, code_verifier: verifier, client_id: clientId, redirect_uri: redirect }),
   });
   expect(tok.status).toBe(200);
   const t = (await tok.json()) as { access_token: string; refresh_token: string };
@@ -119,7 +119,12 @@ async function rpcJson(token: string, body: unknown): Promise<{ result?: Record<
 }
 
 describe("remote connector over HTTPS", () => {
-  it("refuses an app that wants its sign-in sent anywhere but Claude, ChatGPT or this machine, and names the destination on consent (review 2026-10-08 H1)", async () => {
+  it("completes registration, consent and PKCE for a Gemini callback", async () => {
+    const { access } = await signIn(undefined, "https://oauth-redirect.googleusercontent.com/r/test-client");
+    expect(access).toBeTruthy();
+  });
+
+  it("refuses a redirect outside the allowed origins and names the destination on consent (review 2026-10-08 H1)", async () => {
     const bad = await fetch(`${base}/register`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -339,6 +344,21 @@ describe("remote connector over HTTPS", () => {
 });
 
 describe("redirectAllowed", () => {
+  it.each([
+    "oauth-redirect.googleusercontent.com",
+    "oauth-redirect-sandbox.googleusercontent.com",
+    "oauth-redirect-test.googleusercontent.com",
+  ])("accepts only the exact HTTPS origin for %s", async (host) => {
+    const { redirectAllowed } = await import("./owner-oauth.js");
+    expect(redirectAllowed(`https://${host}/r/test-client`)).toBe(true);
+    expect(redirectAllowed(`https://${host}/a/test-client`)).toBe(true);
+    expect(redirectAllowed(`https://${host}.evil.example/r/test-client`)).toBe(false);
+    expect(redirectAllowed(`https://sub.${host}/a/test-client`)).toBe(false);
+    expect(redirectAllowed(`https://${host}:8443/r/test-client`)).toBe(false);
+    expect(redirectAllowed(`http://${host}/r/test-client`)).toBe(false);
+    expect(redirectAllowed(`https://${host}/r/test-client`, ["https://owner.example"])).toBe(false);
+  });
+
   it("allows the default assistants and loopback, refuses everything else", async () => {
     const { redirectAllowed } = await import("./owner-oauth.js");
     expect(redirectAllowed("https://claude.ai/api/mcp/auth_callback")).toBe(true);

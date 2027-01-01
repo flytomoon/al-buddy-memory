@@ -39,7 +39,8 @@ describe("the MCP Registry entry", () => {
     expect(pkg.bin[pkg.name]).toBe("bin/al-buddy-memory.js");
     expect(npmEntry.packageArguments).toEqual([expect.objectContaining({ type: "positional", value: "mcp" })]);
     const cli = read("bin/al-buddy-memory.js");
-    expect(cli).toMatch(/if \(cmd === "mcp"\) \{\n\s*await import\("\.\/al-buddy-memory-mcp\.js"\);/);
+    const dispatch = cli.split('if (cmd === "mcp") {')[1]?.split("\n} else {")[0];
+    expect(dispatch?.trimEnd().endsWith('await import("./al-buddy-memory-mcp.js");')).toBe(true);
     expect(pkg.bin["al-buddy-memory-mcp"]).toBe("bin/al-buddy-memory-mcp.js");
   });
 

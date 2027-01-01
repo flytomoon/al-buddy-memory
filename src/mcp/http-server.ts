@@ -1,6 +1,6 @@
 /**
- * The governance MCP server over HTTPS, for a remote connector in Claude or
- * ChatGPT (Streamable HTTP, stateless: every POST gets a fresh MCP server, so
+ * The governance MCP server over HTTPS for remote connectors
+ * (Streamable HTTP, stateless: every POST gets a fresh MCP server, so
  * no session outlives its request). The tools under it are built once, over
  * the one governed store: built per request, the retriever read every stored
  * vector on every recall and the pinned tier rode every recall (Fable review
@@ -52,7 +52,7 @@ export interface HttpConnectorOptions {
   host?: string;
   oauthStatePath: string;
   passphraseHash: string;
-  /** Origins apps may send the sign-in code to (default: Claude and ChatGPT; this machine always). */
+  /** Replaces DEFAULT_REDIRECT_ORIGINS for sign-in. Loopback is always allowed. */
   allowedRedirectOrigins?: readonly string[];
   log?: (line: string) => void;
 }

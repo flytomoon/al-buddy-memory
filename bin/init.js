@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -24,31 +24,78 @@ function configureCli(binary, addArgs) {
   return `${binary}: server entry added`;
 }
 
-function configureCursor(home) {
-  const file = join(home, ".cursor", "mcp.json");
-  let config = {};
-  if (existsSync(file)) {
+function configureGrok() {
+  // Grok owns its TOML file. Check its effective list before adding a user entry.
+  const list = command("grok", ["mcp", "list", "--json"]);
+  if (list.error?.code === "ENOENT") return "grok: CLI not installed; rerun init after installing grok";
+  if (list.error || list.status !== 0) {
+    throw new Error(`grok: cannot list servers: ${list.error?.message ?? (list.stderr.trim() || `exit ${list.status}`)}`);
+  }
+  let servers;
+  try {
+    const result = JSON.parse(list.stdout);
+    servers = Object.hasOwn(result, "servers") ? result.servers : result;
+  } catch (err) {
+    throw new Error(`grok: cannot parse server list: ${err.message}`);
+  }
+  const valid = Array.isArray(servers)
+    ? servers.every(entry => typeof entry === "string" || typeof entry?.name === "string")
+    : servers && typeof servers === "object" && Object.values(servers).every(entry => entry && typeof entry === "object");
+  if (!valid) throw new Error("grok: unrecognized server list; check grok mcp list --json before adding a server");
+  const exists = Array.isArray(servers)
+    ? servers.some(entry => entry === name || entry?.name === name)
+    : Object.hasOwn(servers, name);
+  if (exists) return "grok: server entry already exists";
+  const { command: executable, args, env } = server();
+  const db = env.AL_BUDDY_MEMORY_DB ? ["--db", env.AL_BUDDY_MEMORY_DB] : [];
+  const added = command("grok", ["mcp", "add", name, "--", executable, ...args, "--keyword-only", ...db]);
+  if (added.error || added.status !== 0) {
+    throw new Error(`grok: cannot add server: ${added.error?.message ?? (added.stderr.trim() || `exit ${added.status}`)}`);
+  }
+  return "grok: server entry added";
+}
+
+function vscodeProfile(home) {
+  const root = process.env.VSCODE_APPDATA || {
+    darwin: join(home, "Library", "Application Support"),
+    win32: process.env.APPDATA || join(home, "AppData", "Roaming"),
+  }[process.platform] || process.env.XDG_CONFIG_HOME || join(home, ".config");
+  return join(root, "Code", "User", "mcp.json");
+}
+
+function configureJson(client, file, key, entry) {
+  // Reserve the file before reading so concurrent init runs cannot lose entries.
+  const temp = `${file}.init.tmp`;
+  let fd;
+  let renamed = false;
+  try {
+    mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+    fd = openSync(temp, "wx", 0o600);
+    let config = {};
     try {
       config = JSON.parse(readFileSync(file, "utf8"));
     } catch (err) {
-      throw new Error(`Cursor: cannot parse ${file}: ${err.message}`);
+      if (err.code !== "ENOENT") throw new Error(`cannot read ${file}: ${err.message}`);
     }
-    if (!config || typeof config !== "object" || Array.isArray(config)) throw new Error(`Cursor: ${file} must be a JSON object`);
-  }
-  if (config.mcpServers !== undefined && (!config.mcpServers || typeof config.mcpServers !== "object" || Array.isArray(config.mcpServers))) {
-    throw new Error(`Cursor: mcpServers in ${file} must be a JSON object`);
-  }
-  const entries = config.mcpServers ?? {};
-  if (entries[name] !== undefined) return "Cursor: server entry already exists";
-  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-  const temp = `${file}.${process.pid}.tmp`;
-  try {
-    writeFileSync(temp, JSON.stringify({ ...config, mcpServers: { ...entries, [name]: server() } }, null, 2) + "\n", { flag: "wx", mode: 0o600 });
+    if (!config || typeof config !== "object" || Array.isArray(config)) throw new Error(`${file} must be a JSON object`);
+    const entries = config[key] === undefined ? {} : config[key];
+    if (!entries || typeof entries !== "object" || Array.isArray(entries)) {
+      throw new Error(`${key} in ${file} must be a JSON object`);
+    }
+    if (Object.hasOwn(entries, name)) return `${client}: server entry already exists`;
+    config[key] = { ...entries, [name]: entry };
+    writeFileSync(fd, JSON.stringify(config, null, 2) + "\n");
     renameSync(temp, file);
+    renamed = true;
+    return `${client}: server entry added to ${file}`;
+  } catch (err) {
+    throw new Error(`${client}: ${err.message}`);
   } finally {
-    if (existsSync(temp)) unlinkSync(temp);
+    if (fd !== undefined) {
+      closeSync(fd);
+      if (!renamed) unlinkSync(temp);
+    }
   }
-  return `Cursor: server entry added to ${file}`;
 }
 
 export function init() {
@@ -63,8 +110,10 @@ export function init() {
   let consecutiveFailures = 0;
   const tasks = [
     () => configureCli("claude", ["mcp", "add", "--scope", "user", name, "-e", ...Object.entries(serverEnv()).map(([key, value]) => `${key}=${value}`), "--", "npx", "-y", "al-buddy-memory", "mcp"]),
-    () => configureCursor(home),
+    () => configureJson("Cursor", join(home, ".cursor", "mcp.json"), "mcpServers", server()),
     () => configureCli("codex", ["mcp", "add", name, ...Object.entries(serverEnv()).flatMap(([key, value]) => ["--env", `${key}=${value}`]), "--", "npx", "-y", "al-buddy-memory", "mcp"]),
+    () => configureJson("VS Code", vscodeProfile(home), "servers", { type: "stdio", ...server() }),
+    configureGrok,
   ];
   for (const task of tasks) {
     attempted++;

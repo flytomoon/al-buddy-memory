@@ -9,6 +9,12 @@ Every version from 0.3.0 on is on npm unless it is marked "never published":
 those were staged and superseded before anyone could install them. 0.2.0 and
 earlier were GitHub releases only.
 
+## 0.14.0 — unreleased
+
+- `init` adds the local keyword-only server to the default VS Code profile and the Grok CLI.
+- The self-hosted connector accepts Google's three published Gemini sign-in origins by default.
+  The README explains how to set an owner-verified origin for Grok's web connector.
+
 ## 0.13.0 — 2026-12-29
 
 One-command setup, facts withdrawn by origin, search keys that lead back to the raw words, and current state in the right order.
